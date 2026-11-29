@@ -1,0 +1,17 @@
+#
+# Copyright (C) 2025 OpenWrt.org
+#
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+# Both radios are 802.11ax: 5 GHz on channel 36 at 160 MHz, 2.4 GHz on
+# channel 6 at 40 MHz. mac80211.uc derives HE40/HE160 from that width.
+ucidef_set_country "CN"
+ucidef_set_wireless "2g" "5585F" none
+ucidef_set_wireless "5g" "5585F" none
+
+board_config_flush
+
+exit 0

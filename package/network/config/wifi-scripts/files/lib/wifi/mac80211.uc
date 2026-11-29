@@ -4,7 +4,7 @@ import * as uci from 'uci';
 import { board_wlan } from 'wifi.utils';
 
 const bands_order = [ "60G", "6G", "5G", "2G" ];
-const htmode_order = [ "EHT", "HE", "VHT", "HT" ];
+const htmode_order = [ "HE", "VHT", "HT" ];
 
 let wlan = board_wlan();
 if (!wlan)
@@ -74,11 +74,25 @@ for (let phy_name, phy in wlan) {
 		let rband = radio.bands[band_name];
 		let channel = rband.default_channel ?? "auto";
 
+		/*
+		 * Pin the default channel plan instead of following the driver:
+		 * 2.4 GHz comes up on channel 6 at 40 MHz and 5 GHz on channel 36
+		 * at 160 MHz. A radio that cannot do the requested width keeps its
+		 * own maximum, so a card that tops out at 80 MHz falls back to
+		 * HE80 instead of failing to start.
+		 */
 		let width = band.max_width;
-		if (band_name == "2G")
-			width = 20;
-		else if (width > 80)
+		if (band_name == "2G") {
+			channel = 6;
+			if (width > 40)
+				width = 40;
+		} else if (band_name == "5G") {
+			channel = 36;
+			if (width > 160)
+				width = 160;
+		} else if (width > 80) {
 			width = 80;
+		}
 
 		let htmode = filter(htmode_order, (m) => band[lc(m)])[0];
 		if (htmode)
