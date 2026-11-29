@@ -1,5 +1,5 @@
 name: Release PonWrt
-run-name: Release PonWrt ${{ inputs.tag }}
+run-name: Release PonWrt ${{ inputs.tag }} (${{ inputs.config }})
 
 on:
   workflow_dispatch:
@@ -13,12 +13,22 @@ on:
         required: true
         default: true
         type: boolean
+      config:
+        description: Build configuration
+        required: true
+        default: an7581
+        type: choice
+        options:
+          - an7581
+          - an7583
+          - full
+          - all
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ inputs.tag }}-${{ inputs.config }}
   cancel-in-progress: false
 
 jobs:
@@ -30,9 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - an7581
-          - an7583
+        target: ${{ inputs.config == 'all' && fromJSON('["an7581","an7583","full"]') || fromJSON(format('["{0}"]', inputs.config)) }}
 
     steps:
       - uses: actions/checkout@v6
@@ -83,10 +91,25 @@ jobs:
 
       - name: Configure ${{ matrix.target }}
         run: |
-          ./scripts/kconfig.pl + \
-            "configs/${{ matrix.target }}.config" \
-            configs/release.config > .config
+          case "${{ matrix.target }}" in
+            full)
+              # full.config 已是完整配置（an7581 全量包），不再合并 release.config
+              cp configs/full.config .config
+              ;;
+            an7581|an7583)
+              ./scripts/kconfig.pl + \
+                "configs/${{ matrix.target }}.config" \
+                configs/release.config > .config
+              ;;
+            *)
+              echo "unknown config: ${{ matrix.target }}" >&2
+              exit 1
+              ;;
+          esac
           make defconfig
+          echo "--- selected config summary ---"
+          grep -E '^CONFIG_TARGET_(PROFILE|DEVICE)_[^=]*=y' .config || true
+          grep -E '^CONFIG_PACKAGE_homebox=y' .config || echo "warning: homebox not selected"
 
       - name: Download sources
         run: make download -j"$(nproc)"
@@ -116,6 +139,8 @@ jobs:
       contents: write
 
     steps:
+      - uses: actions/checkout@v6
+
       - name: Download firmware archives
         uses: actions/download-artifact@v4
         with:
@@ -139,7 +164,7 @@ jobs:
             release/sha256sums
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
-            --title "PonWrt $RELEASE_TAG"
+            --title "PonWrt $RELEASE_TAG (${{ inputs.config }})"
             --generate-notes
           )
           if [ "$PRERELEASE" = true ]; then
