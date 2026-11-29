@@ -1,0 +1,84 @@
+diff --git a/airoha-pon-daemons/src/src/oam/ctc.rs b/airoha-pon-daemons/src/src/oam/ctc.rs
+index 58cf5d0..6fe2555 100644
+--- a/airoha-pon-daemons/src/src/oam/ctc.rs
++++ b/airoha-pon-daemons/src/src/oam/ctc.rs
+@@ -282,7 +282,13 @@ impl CtcSession {
+ 
+                 let mut response = Writer::new();
+                 response.u8(AUTH_RESPONSE);
+-                if auth_type == AUTH_TYPE_LOID_PASSWORD {
++                /*
++                 * Only answer a LOID authentication request when a LOID is
++                 * configured. Replying with the all-zero 24-byte field of an
++                 * unconfigured LOID is what made password-only lines flap out of
++                 * O5, so such a request is answered with a NAK instead.
++                 */
++                if auth_type == AUTH_TYPE_LOID_PASSWORD && !config.loid.is_empty() {
+                     response.be16(0x0025);
+                     response.u8(AUTH_TYPE_LOID_PASSWORD);
+                     // CTC stores the LOID right-aligned in a 24-byte field.
+diff --git a/airoha-pon-daemons/src/src/omci/mib.rs b/airoha-pon-daemons/src/src/omci/mib.rs
+index 56e3c6c..ca72830 100644
+--- a/airoha-pon-daemons/src/src/omci/mib.rs
++++ b/airoha-pon-daemons/src/src/omci/mib.rs
+@@ -195,7 +195,7 @@ fn mac_bridge_port_filter_preassign_entity() -> ManagedEntity {
+         .expect("filter preassign schema is registered")
+ }
+ 
+-fn omci_capability_entity(enhanced_security: bool) -> ManagedEntity {
++fn omci_capability_entity(enhanced_security: bool, ctc_loid_auth: bool) -> ManagedEntity {
+     let mut entity = entity_from_definition(CLASS_OMCI, None).expect("OMCI schema is registered");
+     let class_table = entity.attributes.get_mut(&1).expect("OMCI class table");
+     /*
+@@ -205,6 +205,13 @@ fn omci_capability_entity(enhanced_security: bool) -> ManagedEntity {
+     for definition in schema::MANAGED_ENTITIES.iter().filter(|definition| {
+         (enhanced_security || definition.class_id != CLASS_ENHANCED_SECURITY_CONTROL)
+             && definition.class_id != CLASS_VENDOR_351
++            /*
++             * The CTC LOID authentication class is only advertised when the line
++             * actually has a LOID. Advertising it on a password-only line makes the
++             * OLT create the ME and read back an empty LOID, which drops the link
++             * out of O5.
++             */
++            && (ctc_loid_auth || definition.class_id != CLASS_CTC_LOID_AUTH)
+     }) {
+         let row = definition.class_id.to_be_bytes().to_vec();
+         class_table.table_rows.insert(row.clone(), row);
+@@ -375,12 +382,19 @@ impl Mib {
+                 .read_only(12, vec![0]),
+         );
+ 
+-        let ctc_auth = ManagedEntity::default()
+-            .read_only(1, fixed_width(&identity.operator_id, 4))
+-            .read_only(2, fixed_width(&identity.loid, 24))
+-            .read_only(3, fixed_width(&identity.loid_password, 12))
+-            .read_write(4, vec![0]);
+-        mib.insert(CLASS_CTC_LOID_AUTH, 0, ctc_auth);
++        /*
++         * Only create the CTC LOID authentication ME when a LOID is configured.
++         * Without one the OLT would read an all-zero LOID here and deauthenticate
++         * the line.
++         */
++        if !identity.loid.is_empty() {
++            let ctc_auth = ManagedEntity::default()
++                .read_only(1, fixed_width(&identity.operator_id, 4))
++                .read_only(2, fixed_width(&identity.loid, 24))
++                .read_only(3, fixed_width(&identity.loid_password, 12))
++                .read_write(4, vec![0]);
++            mib.insert(CLASS_CTC_LOID_AUTH, 0, ctc_auth);
++        }
+ 
+         if !identity.disable_enhanced_security {
+             /* Class 332 negotiates cryptographic capabilities and key length for each O5 epoch. */
+@@ -479,7 +493,10 @@ impl Mib {
+         mib.insert(
+             CLASS_OMCI,
+             0,
+-            omci_capability_entity(!identity.disable_enhanced_security),
++            omci_capability_entity(
++                !identity.disable_enhanced_security,
++                !identity.loid.is_empty(),
++            ),
+         );
+ 
+         for definition in schema::MANAGED_ENTITIES {
