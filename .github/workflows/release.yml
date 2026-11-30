@@ -21,6 +21,7 @@ on:
         options:
           - an7581
           - an7583
+          - hg5585f
           - full
           - all
 
@@ -40,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ inputs.config == 'all' && fromJSON('["an7581","an7583","full"]') || fromJSON(format('["{0}"]', inputs.config)) }}
+        target: ${{ inputs.config == 'all' && fromJSON('["an7581","an7583","hg5585f","full"]') || fromJSON(format('["{0}"]', inputs.config)) }}
 
     steps:
       - uses: actions/checkout@v6
@@ -101,6 +102,10 @@ jobs:
               # full.config 已是完整配置（an7581 全量包），不再合并 release.config
               cp configs/full.config .config
               ;;
+            hg5585f)
+              # full 的同一套软件包，只编 HG5585F CT/CU 两台
+              cp configs/hg5585f.config .config
+              ;;
             an7581|an7583)
               ./scripts/kconfig.pl + \
                 "configs/${{ matrix.target }}.config" \
@@ -115,6 +120,9 @@ jobs:
           echo "--- selected config summary ---"
           grep -E '^CONFIG_TARGET_(PROFILE|DEVICE)_[^=]*=y' .config || true
           grep -E '^CONFIG_PACKAGE_homebox=y' .config || echo "warning: homebox not selected"
+          # 选不到任何设备时直接失败，避免白编
+          n=$(grep -cE '^CONFIG_TARGET_DEVICE_[^=]*=y' .config || true)
+          [ "$n" -gt 0 ] || { echo "ERROR: no device selected for ${{ matrix.target }}" >&2; exit 1; }
 
       - name: Download sources
         run: make download -j"$(nproc)"
@@ -126,7 +134,7 @@ jobs:
         run: |
           mkdir release
           tar --zstd -cf "release/ponwrt-${{ matrix.target }}.tar.zst" \
-            -C bin/targets/airoha "${{ matrix.target }}"
+            -C bin/targets/airoha "$(case '${{ matrix.target }}' in an7583) echo an7583;; *) echo an7581;; esac)"
 
       - name: Upload ${{ matrix.target }}
         uses: actions/upload-artifact@v4
