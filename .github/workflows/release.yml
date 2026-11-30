@@ -24,12 +24,42 @@ on:
           - hg5585f
           - full
           - all
+      device:
+        description: >
+          Only build this one device (overrides the device selection of the
+          chosen configuration).  Must belong to the platform of the chosen
+          configuration; pick a common device here or type an exact profile
+          name in the free-text field below.
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - fiberhome_hg5585f-ct
+          - fiberhome_hg5585f-cu
+          - fiberhome_hg5585f-ct-usb-sfp
+          - fiberhome_hg5585f-cu-usb-sfp
+          - znxt_zn515xg-d
+          - znxt_zn504xg-d
+          - fiberhome_hg5580a
+          - fiberhome_hg5380a
+          - nokia_xg-040g-mf-ubi
+      custom_device:
+        description: >
+          Exact device profile for devices not listed above (e.g.
+          fiberhome_hg5382a, fiberhome_an4475-g2, h3c_hm2004-du,
+          gemtek_xg2010g, nokia_valyrian, nokia_xg-040g-tf-ubi,
+          unionman_ung00a, quantum_q1000k-ubi, gemtek_w1700k-ubi,
+          nokia_xg-040g-md-ubi-usb-sfp).  Overrides the dropdown when set.
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}-${{ inputs.config }}
+  group: release-${{ inputs.tag }}-${{ inputs.config }}-${{ inputs.device }}
   cancel-in-progress: false
 
 jobs:
@@ -41,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ inputs.config == 'all' && fromJSON('["an7581","an7583","hg5585f","full"]') || fromJSON(format('["{0}"]', inputs.config)) }}
+        target: ${{ (inputs.device != 'auto' || inputs.custom_device != '') && fromJSON('["single"]') || (inputs.config == 'all' && fromJSON('["an7581","an7583","hg5585f","full"]') || fromJSON(format('["{0}"]', inputs.config))) }}
 
     steps:
       - uses: actions/checkout@v6
@@ -96,8 +126,24 @@ jobs:
           fi
 
       - name: Configure ${{ matrix.target }}
+        env:
+          CONFIG_INPUT: ${{ inputs.config }}
+          DEVICE_INPUT: ${{ inputs.device }}
+          CUSTOM_DEVICE: ${{ inputs.custom_device }}
         run: |
-          case "${{ matrix.target }}" in
+          set -e
+          # "single" 矩阵项 = 用户在下拉框或自由文本里指定了一台设备
+          dev="$DEVICE_INPUT"
+          [ "$dev" = "auto" ] && dev=""
+          [ -n "$CUSTOM_DEVICE" ] && dev="$CUSTOM_DEVICE"
+
+          target="${{ matrix.target }}"
+          if [ "$target" = "single" ]; then
+            target="$CONFIG_INPUT"
+            [ "$target" = "all" ] && target=full   # 单设备模式用 full 的软件包
+          fi
+
+          case "$target" in
             full)
               # full.config 已是完整配置（an7581 全量包），不再合并 release.config
               cp configs/full.config .config
@@ -108,21 +154,42 @@ jobs:
               ;;
             an7581|an7583)
               ./scripts/kconfig.pl + \
-                "configs/${{ matrix.target }}.config" \
+                "configs/${target}.config" \
                 configs/release.config > .config
               ;;
             *)
-              echo "unknown config: ${{ matrix.target }}" >&2
+              echo "unknown config: $target" >&2
               exit 1
               ;;
           esac
+
+          if [ -n "$dev" ]; then
+            # an7583 设备不能从 an7581 基底配置里选
+            case "$dev" in
+              fiberhome_hg5580a|fiberhome_hg5380a|nokia_xg-040g-mf|nokia_xg-040g-mf-ubi|airoha_an7583-evb-multievb)
+                base_sub=an7583 ;;
+              *)
+                base_sub=an7581 ;;
+            esac
+            if [ "$target" = "an7583" ] && [ "$base_sub" != "an7583" ]; then
+              echo "ERROR: device $dev is an7581, but config $target builds an7583" >&2
+              exit 1
+            fi
+            if [ "$target" != "an7583" ] && [ "$base_sub" = "an7583" ]; then
+              echo "ERROR: device $dev is an7583, please set config=an7583" >&2
+              exit 1
+            fi
+            python3 scripts/config-for-device.py .config "$dev"
+          fi
+
           make defconfig
           echo "--- selected config summary ---"
           grep -E '^CONFIG_TARGET_(PROFILE|DEVICE)_[^=]*=y' .config || true
           grep -E '^CONFIG_PACKAGE_homebox=y' .config || echo "warning: homebox not selected"
           # 选不到任何设备时直接失败，避免白编
           n=$(grep -cE '^CONFIG_TARGET_DEVICE_[^=]*=y' .config || true)
-          [ "$n" -gt 0 ] || { echo "ERROR: no device selected for ${{ matrix.target }}" >&2; exit 1; }
+          [ "$n" -gt 0 ] || { echo "ERROR: no device selected (config=$target device=${dev:-auto})" >&2; exit 1; }
+          [ "$n" -eq 1 ] || [ -z "$dev" ] || { echo "ERROR: expected exactly one device, got $n" >&2; exit 1; }
 
       - name: Download sources
         run: make download -j"$(nproc)"
@@ -132,9 +199,13 @@ jobs:
 
       - name: Pack ${{ matrix.target }}
         run: |
+          set -e
           mkdir release
+          # 子目标从实际 .config 里读，不要假设它等于配置名
+          sub=$(sed -n 's/^CONFIG_TARGET_SUBTARGET="\([^"]*\)".*/\1/p' .config)
+          [ -n "$sub" ] || sub=an7581
           tar --zstd -cf "release/ponwrt-${{ matrix.target }}.tar.zst" \
-            -C bin/targets/airoha "$(case '${{ matrix.target }}' in an7583) echo an7583;; *) echo an7581;; esac)"
+            -C bin/targets/airoha "$sub"
 
       - name: Upload ${{ matrix.target }}
         uses: actions/upload-artifact@v4

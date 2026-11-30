@@ -4,6 +4,8 @@
 
 PonWrt 基于 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt)，增加了对 Airoha AN7581 和 AN7583 PON 设备的支持。
 
+> **本仓库为自用维护版**：已实测实现 WED/PPE 硬件流量卸载，并修复了 LOID 为空导致 PON 反复掉线的问题。详见 [README.wedppe.md](README.wedppe.md)。配套监控插件：[luci-app-wedppe](https://github.com/Li-tian-suo/luci-app-wedppe)。
+
 ## ⚠️ 免责声明
 
 PonWrt 是一个用于研究和开发的开源光猫固件项目。
@@ -71,6 +73,73 @@ make -j$(nproc)
 ```
 
 固件位于 `bin/targets/airoha/an7581/` 或 `bin/targets/airoha/an7583/`。
+
+## 云编译（GitHub Actions）
+
+不用本地装编译环境，直接用 GitHub 的服务器编译：
+
+1. Fork 或使用本仓库
+2. 打开仓库页 → **Actions** → 左侧选 **Release PonWrt**
+3. 右侧 **Run workflow** → 填写参数 → **Run workflow**
+4. 等待 2~3 小时，完成后在 Release 页下载 `ponwrt-<config>.tar.zst`（里面是 `sysupgrade.itb` 等固件），或在本次运行页的 Artifacts 区下载
+
+### Run workflow 参数说明
+
+| 参数 | 含义 |
+|---|---|
+| **Release tag** | 必填。发布标签，如 `v1.0`。**留空会报 "Workflow could not be run"** |
+| **Mark as prerelease** | 勾选后 Release 标记为预发布版本 |
+| **Build configuration** | 编译哪套配置（见下表） |
+| **device**（下拉） | 只编一台指定设备；选 `auto` 表示按配置文件默认的设备集编 |
+| **custom_device**（文本框） | 下拉里没有的设备，直接填精确 profile 名（如 `fiberhome_hg5382a`），填了会覆盖下拉框 |
+
+### Build configuration 对应的硬件与软件包
+
+| 配置 | 平台 | 编哪些设备 | 软件包 |
+|---|---|---|---|
+| `an7581` | AN7581 | 该平台全部 13 台（HG5585F CT/CU/USB-SFP、ZN504/ZN515、Nokia MD/TF、AN4475-G2、HG5382A、UNG00A、XG2010G 等） | 精简集（`an7581.config` + `release.config`，约 300 包） |
+| `an7583` | AN7583 | 该平台全部 4 台（XG-040G-MF、HG5580A、HG5380A） | 精简集（`an7583.config` + `release.config`） |
+| `hg5585f` | AN7581 | **只编 HG5585F CT / CU 两台** | 与 `full` 完全相同的全量包（336 包） |
+| `full` | AN7581 | HG5585F CT / CU、ZN515XG-D（带 Wi-Fi 的机型） | 全量包（`full.config`，336 包，含 homebox、openclash、passwall、docker 相关、NAS 相关等） |
+| `all` | 两者 | 上面 4 套配置各起一个并行 job | — |
+
+全量包清单见 [configs/full-packages.txt](configs/full-packages.txt)；跨平台通用包清单（供其他平台复用）见 [configs/generic-packages.txt](configs/generic-packages.txt)。
+
+**HG5585F 用户建议直接选 `hg5585f`**：比 `full` 少编不需要的设备，出的固件包含全部软件包和 luci-app-wedppe 监控插件（已实测 WED 硬件加速，见 [README.wedppe.md](README.wedppe.md)）。
+
+### 单设备编译（device / custom_device）
+
+在 **device** 下拉里选一台设备（或 **custom_device** 里填 profile 名），workflow 只编这一台，基底软件包取你选的配置（`all` 时取 `full`）。适合：
+
+- 只想要自己这台机器的固件，缩短编译时间
+- 验证某台设备的配置是否能编过
+
+注意设备必须与你选的配置同平台：`an7583` 的设备（HG5580A/HG5380A/XG-040G-MF）必须配 `config=an7583`，其余设备配 `an7581` / `hg5585f` / `full`，选错了 workflow 会在配置阶段立刻报错退出。
+
+### 添加自己的软件源和软件包
+
+**加软件源（feed）**：编辑 `feeds.conf.default`，追加一行：
+
+```
+src-git myfeed https://github.com/你的用户名/你的feed.git
+```
+
+然后 `./scripts/feeds update -a && ./scripts/feeds install -a` 重新拉取。云编译时 workflow 会自动执行这两步，你只要把 feed 地址提交进仓库即可。
+
+**加软件包**（两种方式任选）：
+
+1. **放进 `package/` 目录**：把包目录（含 `Makefile`）直接拷到仓库 `package/` 下，如 `package/luci-app-wedppe/`、`package/homebox/`。构建时自动被扫描。
+2. **从 feed 安装**：feed 里的包在 `./scripts/feeds install <包名>` 后可用。
+
+然后在配置里启用：
+
+```
+CONFIG_PACKAGE_你的包名=y
+```
+
+或用 `make menuconfig` 交互选择。改完 `configs/full.config` 等种子文件并提交，云编译就会带上。
+
+> 二进制文件（如 homebox 的主程序）直接放进包目录的 `files/` 子目录即可，构建系统会原样打包。
 
 ## 刷入
 
