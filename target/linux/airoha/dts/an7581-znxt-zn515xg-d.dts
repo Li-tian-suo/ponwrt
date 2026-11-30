@@ -140,23 +140,22 @@
 
 /*
  * MT7916D RX-only NPU offload buffers (vendor 98K firmware, WED v1 handles TX).
- * Placed safely above kernel decompression (0x8a000000..0x8b400000) and well
- * below U-Boot relocated FDT (~0x9ea95000) in 512 MiB DRAM.
+ * Relocate the two regions the 98K firmware uses above the kernel
+ * decompression window (0x8a000000..0x8b400000) and below the FDT that U-Boot
+ * relocates near the top of DRAM (~0x9ea95000).
+ *
+ * These are label overrides (&npu_pkt / &npu_ba), not new labelled nodes:
+ * an7581-npu-wlan.dtsi already declares those two labels, and a second
+ * declaration makes dtc fail with "duplicate_label", which aborts the image
+ * build.  The common dtsi reserves the EVB layout, so overriding reg here is
+ * the same pattern it already uses for the other boards.
  */
-&{/reserved-memory} {
-	#address-cells = <2>;
-	#size-cells = <2>;
-	ranges;
+&npu_pkt {
+	reg = <0x0 0x94000000 0x0 0x1000000>;
+};
 
-	npu_pkt: npu-pkt@94000000 {
-		no-map;
-		reg = <0x0 0x94000000 0x0 0x1000000>;
-	};
-
-	npu_ba: npu-ba@95000000 {
-		no-map;
-		reg = <0x0 0x95000000 0x0 0x200000>;
-	};
+&npu_ba {
+	reg = <0x0 0x95000000 0x0 0x200000>;
 };
 
 &npu {
