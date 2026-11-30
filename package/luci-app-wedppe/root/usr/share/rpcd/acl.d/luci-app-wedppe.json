@@ -1,0 +1,27 @@
+{
+  "luci-app-wedppe": {
+    "description": "Grant access to the WED / PPE offload monitor",
+    "read": {
+      "ubus": {
+        "wedppe": [
+          "router_info",
+          "router_plan",
+          "status",
+          "entries",
+          "settings"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "wedppe": [
+          "save",
+          "router_apply",
+          "router_confirm",
+          "router_rollback",
+          "router_restore"
+        ]
+      }
+    }
+  }
+}

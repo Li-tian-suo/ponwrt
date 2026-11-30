@@ -1,0 +1,13 @@
+{
+	"admin/status/wedppe": {
+		"title": "WED / PPE",
+		"order": 65,
+		"action": {
+			"type": "view",
+			"path": "wedppe/dashboard-v2"
+		},
+		"depends": {
+			"acl": [ "luci-app-wedppe" ]
+		}
+	}
+}
