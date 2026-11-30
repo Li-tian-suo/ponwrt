@@ -80,7 +80,9 @@ jobs:
           ./scripts/feeds install -a
 
       - name: Patch PON userspace feed
-        run: ./scripts/patch-pon-feeds.sh
+        run: |
+          chmod +x scripts/patch-pon-feeds.sh
+          ./scripts/patch-pon-feeds.sh
 
       - name: Load repository signing key
         env:
