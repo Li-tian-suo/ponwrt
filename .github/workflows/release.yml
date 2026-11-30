@@ -55,6 +55,9 @@ on:
         default: ''
         type: string
 
+# 顶层默认收紧为只读；release job 需要写权限，在自己的 job 里声明 contents: write。
+# 注意：若仓库 Settings → Actions → Workflow permissions 设为只读默认，
+# job 级声明仍然有效（顶层限制不会压过 job 级的放宽）。
 permissions:
   contents: read
 
