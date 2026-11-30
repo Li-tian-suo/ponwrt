@@ -204,7 +204,8 @@ define Device/fiberhome_hg5585f-ct
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CT
   DEVICE_DTS := an7581-fiberhome-hg5585f-ct
-  DEVICE_PACKAGES += kmod-phy-maxlinear
+  # WED/PPE offload monitor: only boards with a Wi-Fi engine get it.
+  DEVICE_PACKAGES += kmod-phy-maxlinear luci-app-wedppe
   SUPPORTED_DEVICES += fiberhome,hg5585f-ct-usb-sfp
   $(call Device/fiberhome_hg5585f-images)
 endef
@@ -215,6 +216,7 @@ define Device/fiberhome_hg5585f-cu
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CU
   DEVICE_DTS := an7581-fiberhome-hg5585f-cu
+  DEVICE_PACKAGES += luci-app-wedppe
   SUPPORTED_DEVICES += fiberhome,hg5585f-cu-usb-sfp
   $(call Device/fiberhome_hg5585f-images)
 endef
@@ -225,7 +227,7 @@ define Device/fiberhome_hg5585f-ct-usb-sfp
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CT-USB-SFP
   DEVICE_DTS := an7581-fiberhome-hg5585f-ct-usb-sfp
-  DEVICE_PACKAGES += kmod-phy-maxlinear
+  DEVICE_PACKAGES += kmod-phy-maxlinear luci-app-wedppe
   SUPPORTED_DEVICES += fiberhome,hg5585f-ct
   $(call Device/fiberhome_hg5585f-images)
 endef
@@ -236,6 +238,7 @@ define Device/fiberhome_hg5585f-cu-usb-sfp
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CU-USB-SFP
   DEVICE_DTS := an7581-fiberhome-hg5585f-cu-usb-sfp
+  DEVICE_PACKAGES += luci-app-wedppe
   SUPPORTED_DEVICES += fiberhome,hg5585f-cu
   $(call Device/fiberhome_hg5585f-images)
 endef
@@ -271,7 +274,8 @@ define Device/znxt_zn515xg-d
     kmod-mt7915e kmod-mt7916-firmware znxt-zn515-mt7916-eeprom \
     wpad-openssl \
     nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES)
-  DEVICE_PACKAGES += fitblk
+  # WED/PPE offload monitor: this board carries two Wi-Fi radios.
+  DEVICE_PACKAGES += fitblk luci-app-wedppe
 endef
 TARGET_DEVICES += znxt_zn515xg-d
 

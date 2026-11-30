@@ -1,0 +1,151 @@
+# PonWrt / OpenWrt 通用软件包清单
+#
+# 用途：在其他平台路由器（非 AN7581 PON 机型，例如 MT7621、IPQ、x86 等）上快速安装
+#       一套常用 LuCI + 网络/工具组合。与 PonWrt full.config 的机器名单不同，这里只列
+#       跨平台通用包，不含 airoha / PON / UBI / 引导链相关的板级包。
+#
+# 用法（任选其一）：
+#   1) 在线安装：逐行 `apk add <包名>`（新版 apk）或 `opkg update && opkg install <包名>`
+#   2) 编译进固件：把需要的行写进 .config，形如 CONFIG_PACKAGE_<包名>=y
+#   3) 做成 meta 包：在 package/ 下建一个空包，DEPENDS 里列这些名字
+#
+# 注意：
+#   * 内核模块（kmod-*）必须与目标机内核版本匹配，只能从同源仓库安装，不能跨版本拷贝。
+#   * 标记 [可选] 的段落体积较大或依赖第三方 feed，按需启用。
+#   * 本清单已在 PonWrt 仓库 configs/full.config 中核对过包名有效性。
+
+# ---------------------------------------------------------------------------
+# 1. LuCI 基础界面
+# ---------------------------------------------------------------------------
+luci
+luci-base
+luci-compat
+luci-light
+luci-mod-admin-full
+luci-mod-status
+luci-mod-system
+luci-mod-network
+luci-app-firewall
+luci-app-package-manager
+luci-proto-ppp
+luci-proto-ipv6
+luci-theme-bootstrap
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+luci-i18n-package-manager-zh-cn
+
+# ---------------------------------------------------------------------------
+# 2. 网络基础与拨号
+# ---------------------------------------------------------------------------
+dnsmasq-full
+firewall4
+odhcpd-ipv6only
+odhcp6c
+ppp
+ppp-mod-pppoe
+ip-full
+ip-bridge
+conntrack
+ipset
+igmpproxy
+luci-app-igmpproxy
+
+# ---------------------------------------------------------------------------
+# 3. 网络诊断与测速
+# ---------------------------------------------------------------------------
+curl
+wget-ssl
+ca-bundle
+ethtool-full
+iperf3
+tcpdump
+mtr
+nlbwmon
+luci-app-nlbwmon
+# homebox：局域网/Wi-Fi 测速工具（预编译二进制 + LuCI 启停页）
+homebox
+
+# ---------------------------------------------------------------------------
+# 4. 系统与命令行工具
+# ---------------------------------------------------------------------------
+htop
+nano
+jq
+bash
+coreutils
+coreutils-sort
+gawk
+unzip
+tar
+ttyd
+luci-app-ttyd
+
+# ---------------------------------------------------------------------------
+# 5. 存储 / USB
+# ---------------------------------------------------------------------------
+block-mount
+luci-app-block-mount
+kmod-usb3
+kmod-usb-storage
+kmod-usb-storage-uas
+kmod-usb-storage-extras
+exfat-fsck
+ntfs-3g-utils
+e2fsprogs
+
+# ---------------------------------------------------------------------------
+# 6. 局域网共享 / 打印
+# ---------------------------------------------------------------------------
+ksmbd-server
+luci-app-ksmbd
+p910nd
+luci-app-usb-printer
+
+# ---------------------------------------------------------------------------
+# 7. 定时任务 / 唤醒 / 动态域名
+# ---------------------------------------------------------------------------
+luci-app-autoreboot
+etherwake
+luci-app-wol
+ddns-scripts
+luci-app-ddns
+
+# ---------------------------------------------------------------------------
+# 8. 代理与广告过滤 [可选]
+# ---------------------------------------------------------------------------
+adblock
+luci-app-adblock
+# 以下两个在部分平台/feed 才提供；缺失时跳过即可
+# luci-app-openclash
+# luci-app-passwall
+
+# ---------------------------------------------------------------------------
+# 9. 远程访问 [可选]
+# ---------------------------------------------------------------------------
+zerotier
+# 内网穿透类（frp / tailscale / cloudflared）请按平台仓库实际包名补充
+
+# ---------------------------------------------------------------------------
+# 10. 组播 / IPTV [可选]
+# ---------------------------------------------------------------------------
+udpxy
+luci-app-udpxy
+rtp2httpd
+luci-app-rtp2httpd
+
+# ---------------------------------------------------------------------------
+# 11. 队列与加速 [可选]
+# ---------------------------------------------------------------------------
+kmod-sched-cake
+kmod-tcp-bbr
+kmod-wireguard
+
+# ---------------------------------------------------------------------------
+# 12. 平台专用，勿加入通用清单（保留说明，避免误抄）
+# ---------------------------------------------------------------------------
+# luci-app-wedppe     仅 AN7581（HG5585F CT/CU、ZN515XG-D）等带 WED/PPE 的机型需要，
+#                     已通过 target/linux/airoha/image/an7581.mk 的 DEVICE_PACKAGES 按机型启用
+# fitblk / ubi-utils / nand-utils / uboot-envtools / trusted-firmware-a-* / u-boot-*
+#                     UBI 引导链板级包，仅特定 PON 机型使用
+# kmod-airoha-* / airoha-ponctl / airoha-pond / kmod-phy-maxlinear
+#                     Airoha PON / PHY 驱动，其他平台无关
