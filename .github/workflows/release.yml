@@ -198,7 +198,18 @@ jobs:
         run: make download -j"$(nproc)"
 
       - name: Build ${{ matrix.target }}
-        run: make -j"$(nproc)"
+        run: make -j"$(nproc)" || { echo "::error::parallel build failed, rerunning single-threaded with V=sc for the real error"; make -j1 V=sc; }
+
+      - name: On failure, dump target/linux build log tail
+        if: failure()
+        run: |
+          log="logs/target-linux-$(date +%s).log"
+          mkdir -p logs
+          # find most recent build log under target/ or tmp
+          f=$(find . -path ./dl -prune -o -name '*.log' -newermt '-30 minutes' -print 2>/dev/null | head -5)
+          echo "candidate logs: $f"
+          for x in $f; do echo "=== $x ==="; tail -80 "$x" || true; done
+          dmesg 2>/dev/null | tail -5 || true
 
       - name: Pack ${{ matrix.target }}
         run: |
