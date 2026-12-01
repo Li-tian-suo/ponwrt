@@ -79,7 +79,20 @@ make -j$(nproc)
 1. Fork 或使用本仓库
 2. 打开仓库页 → **Actions** → 左侧选 **Release PonWrt**
 3. 右侧 **Run workflow** → 填写参数 → **Run workflow**
-4. 等待 2~3 小时，完成后在 Release 页下载 `ponwrt-<config>.tar.zst`（里面是 `sysupgrade.itb` 等固件），或在本次运行页的 Artifacts 区下载
+4. 等待 1.5~3 小时(full 实测约 98 分钟),完成后在 Release 页下载产物,或在本次运行页的 Artifacts 区下载
+
+### 产物文件名与内容
+
+产物是 zstd 压缩包,里面按设备 profile 分目录,每个目录下是可直接刷写的 `sysupgrade.itb`(以及 initramfs 等)。
+
+| 选了什么 | 产物文件名 |
+|---|---|
+| `config=full`,device 留 `auto` | `ponwrt-full.tar.zst` |
+| `config=hg5585f`,device 留 `auto` | `ponwrt-hg5585f.tar.zst` |
+| `config=an7581` / `an7583` / `all` | `ponwrt-an7581.tar.zst` / `ponwrt-an7583.tar.zst` / 每套配置各一个 |
+| 指定单台设备(`config=full` + device=`znxt_zn515xg-d`) | `ponwrt-full-znxt_zn515xg-d.tar.zst` |
+
+解压后按机型进对应目录取镜像,例如 `full` 配置里 HG5585F CT 的固件在 `an7581/fiberhome_hg5585f-ct/` 下。同一次运行还会附带 `sha256sums` 用于校验。
 
 ### Run workflow 参数说明
 
