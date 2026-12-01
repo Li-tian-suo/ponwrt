@@ -92,7 +92,26 @@ jobs:
         run: make download -j"$(nproc)"
 
       - name: Build ${{ matrix.target }}
-        run: make -j"$(nproc)"
+        run: |
+          set -o pipefail
+          if ! make -j"$(nproc)"; then
+            echo "=============================================================="
+            echo "BUILD FAILED -- dumping the interesting logs"
+            echo "=============================================================="
+            for f in $(find logs -name '*.txt' -size +0c 2>/dev/null | head -40); do
+              echo "---------- $f ----------"
+              tail -40 "$f"
+            done
+            echo "=============================================================="
+            echo "package selection problems (if any)"
+            echo "=============================================================="
+            grep -rniE 'no such package|unable to select|Cannot satisfy|unsatisfied|conflict' logs/ 2>/dev/null | head -30 || true
+            echo "=============================================================="
+            echo "log directories present"
+            echo "=============================================================="
+            ls -1 logs/ 2>/dev/null | head -40 || true
+            exit 1
+          fi
 
       - name: Pack ${{ matrix.target }}
         run: |
