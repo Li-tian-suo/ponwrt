@@ -194,8 +194,8 @@ jobs:
           [ "$n" -gt 0 ] || { echo "ERROR: no device selected (config=$target device=${dev:-auto})" >&2; exit 1; }
           [ "$n" -eq 1 ] || [ -z "$dev" ] || { echo "ERROR: expected exactly one device, got $n" >&2; exit 1; }
 
-          # 产物名：整机集用配置名（ponwrt-full.tar.zst），
-          # 单设备编译带上设备名（ponwrt-full-znxt_zn515xg-d.tar.zst），
+          # 产物名：整机集用配置名（ponwrt-full-<机型>-<类型>.itb），
+          # 单设备编译带上设备名（ponwrt-full-znxt_zn515xg-d-<类型>.itb），
           # 不要用矩阵名 "single"，那样看不出编的是哪台机器。
           if [ -n "$dev" ]; then
             base="ponwrt-${target}-${dev}"
@@ -204,9 +204,8 @@ jobs:
           fi
           {
             echo "ARTIFACT_NAME=$base"
-            echo "ARTIFACT_FILE=$base.tar.zst"
           } >> "$GITHUB_ENV"
-          echo "artifact will be $base.tar.zst"
+          echo "images will be named $base-<model>-<kind>.itb"
 
       - name: Download sources
         run: make download -j"$(nproc)"
@@ -225,21 +224,37 @@ jobs:
           for x in $f; do echo "=== $x ==="; tail -80 "$x" || true; done
           dmesg 2>/dev/null | tail -5 || true
 
-      - name: Pack ${{ matrix.target }}
+      - name: Collect images ${{ matrix.target }}
         run: |
           set -e
-          mkdir release
+          mkdir -p release
           # 子目标从实际 .config 里读，不要假设它等于配置名
           sub=$(sed -n 's/^CONFIG_TARGET_SUBTARGET="\([^"]*\)".*/\1/p' .config)
           [ -n "$sub" ] || sub=an7581
-          tar --zstd -cf "release/${ARTIFACT_FILE}" -C bin/targets/airoha "$sub"
+
+          # 直接把可刷写的镜像当产物，不打 tar 包：
+          # 解压工具（Bandizip 6.x 等）打不开 .tar.zst 这种格式，
+          # 固件是拿去刷机的，必须下载下来就能用。
+          for f in bin/targets/airoha/"$sub"/*.itb; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            model=$(printf '%s' "$base" | sed -E "s/^ponwrt-airoha-${sub}-(.+)-(squashfs-sysupgrade|initramfs-recovery)\.itb$/\1/")
+            kind=$(printf '%s' "$base" | sed -E 's/.*-(squashfs-sysupgrade|initramfs-recovery)\.itb$/\1/')
+            case "${ARTIFACT_NAME}" in
+              *"$model"*) out="${ARTIFACT_NAME}-${kind}.itb" ;;
+              *)          out="${ARTIFACT_NAME}-${model}-${kind}.itb" ;;
+            esac
+            cp -v "$f" "release/$out"
+          done
+          # 一份设备清单，方便知道这包里有哪些机型
+          cp -v "bin/targets/airoha/$sub/profiles.json" release/ 2>/dev/null || true
           ls -l release/
 
       - name: Upload ${{ matrix.target }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_NAME }}
-          path: release/*.tar.zst
+          path: release/*
           if-no-files-found: error
           retention-days: 7
 
@@ -262,7 +277,7 @@ jobs:
 
       - name: Create checksums
         working-directory: release
-        run: sha256sum *.tar.zst > sha256sums
+        run: sha256sum *.itb > sha256sums
 
       - name: Create GitHub release
         env:
@@ -281,7 +296,7 @@ jobs:
 
           args=(
             "$RELEASE_TAG"
-            release/*.tar.zst
+            release/*.itb
             release/sha256sums
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
