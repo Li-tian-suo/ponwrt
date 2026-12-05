@@ -7,3 +7,9 @@
 	model = "FiberHome HG5585F CT";
 	compatible = "fiberhome,hg5585f-ct", "airoha,an7581", "airoha,en7581";
 };
+
+&npu {
+	airoha,npu-clanker-kite;
+	firmware-name = "airoha/an7581_mt7916_clanker_rv32.bin",
+			"airoha/an7581_mt7916_clanker_data.bin";
+};

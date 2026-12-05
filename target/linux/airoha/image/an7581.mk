@@ -205,7 +205,7 @@ define Device/fiberhome_hg5585f-ct
   DEVICE_VARIANT := CT
   DEVICE_DTS := an7581-fiberhome-hg5585f-ct
   # WED/PPE offload monitor: only boards with a Wi-Fi engine get it.
-  DEVICE_PACKAGES += kmod-phy-maxlinear luci-app-wedppe
+  DEVICE_PACKAGES += kmod-phy-maxlinear luci-app-wedppe hg5585f-mt7916-npu-params
   SUPPORTED_DEVICES += fiberhome,hg5585f-ct-usb-sfp
   $(call Device/fiberhome_hg5585f-images)
 endef
@@ -227,7 +227,7 @@ define Device/fiberhome_hg5585f-ct-usb-sfp
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CT-USB-SFP
   DEVICE_DTS := an7581-fiberhome-hg5585f-ct-usb-sfp
-  DEVICE_PACKAGES += kmod-phy-maxlinear luci-app-wedppe
+  DEVICE_PACKAGES += kmod-phy-maxlinear luci-app-wedppe hg5585f-mt7916-npu-params
   SUPPORTED_DEVICES += fiberhome,hg5585f-ct
   $(call Device/fiberhome_hg5585f-images)
 endef
