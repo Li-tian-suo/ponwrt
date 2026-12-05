@@ -1,0 +1,103 @@
+From: Li-tian-suo <dev@ponwrt.local>
+Subject: [PATCH] mt76: mt7915: map Clanker dual-PCIe MT7916D radios
+
+Use the same dual-PCIe hardware classification as vendor 98K without
+classifying Clanker as 98K firmware. When an MT7916D has HIF2, expose
+PCIe port 2/3 and send band 1 WLAN_FUNC_SET_WAIT_PCIE_ADDR from HIF2 BAR0.
+Keep the Clanker 1536-entry radio RX ring contract unchanged.
+---
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -407,7 +407,7 @@
+ 	struct pci_host_bridge *bridge;
+ 	struct resource res;
+ 	enum airoha_npu_wlan_chip model;
+-	bool is_98k;
++	bool is_98k, is_clanker;
+ 	u8 queue;
+ 	int i, j, err;
+ 
+@@ -431,6 +431,7 @@
+ 	if (IS_ERR(npu))
+ 		return PTR_ERR(npu);
+ 	is_98k = airoha_npu_is_mt7916_rx_only(npu);
++	is_clanker = airoha_npu_is_clanker_kite(npu);
+ 	model = is_98k ? MT7916_NPU_98K_DRIVER_MODEL :
+ 		is_mt7916(&dev->mt76) ? MT7916_NPU_KITE_DRIVER_MODEL :
+ 		    (dev->dbdc_support ? AIROHA_NPU_WLAN_MT7915_DBDC : AIROHA_NPU_WLAN_MT7915);
+@@ -440,8 +441,12 @@
+ 		err = -ENOMEM;
+ 		goto put_npu;
+ 	}
+-	/* The vendor mailbox uses P0 = 0 and P1 = 1. */
++	/* Single-PCIe devices use P0/P1. A dual-PCIe MT7916D maps the
++	 * two radios through P2/P3, independently of the firmware ABI.
++	 */
+ 	priv->port = res.start == 0x1fa92000 || res.start == 0x1fc20000;
++	if ((is_98k || is_clanker) && is_mt7916(&dev->mt76) && dev->hif2)
++		priv->port = priv->port ? 3 : 2;
+ 	priv->model = model;
+ 	dev_info(device, "npu: host bridge %pR port %u model %d\n",
+ 		 &res, priv->port, model);
+@@ -633,7 +638,10 @@
+ 	struct mt7915_npu_queue *q;
+ 	unsigned int band = qid == MT_RXQ_BAND1;
+ 	struct pci_dev *pdev = to_pci_dev(dev->mt76.dev);
+-	phys_addr_t base = pci_resource_start(pdev, 0);
++	phys_addr_t main_bar;
++	phys_addr_t hif2_bar = 0;
++	phys_addr_t pcie_addr;
++	bool is_98k, is_clanker;
+ 	u32 desc;
+ 	int err;
+ 
+@@ -641,7 +649,18 @@
+ 		return -EINVAL;
+ 	if (qid != MT_RXQ_MAIN && qid != MT_RXQ_BAND1)
+ 		return -EINVAL;
+-	if (upper_32_bits(base + regs))
++
++	main_bar = pci_resource_start(pdev, 0);
++	pcie_addr = main_bar + regs;
++	is_98k = airoha_npu_is_mt7916_rx_only(dev->npu->npu);
++	is_clanker = airoha_npu_is_clanker_kite(dev->npu->npu);
++	if ((is_98k || is_clanker) && band == 1 && dev->hif2) {
++		struct pci_dev *hif2_pdev = to_pci_dev(dev->hif2->dev);
++
++		hif2_bar = pci_resource_start(hif2_pdev, 0);
++		pcie_addr = hif2_bar + regs;
++	}
++	if (upper_32_bits(pcie_addr))
+ 		return -EOVERFLOW;
+ 	q = &dev->npu->q[band];
+ 	if (!(dev->npu->band_mask & BIT(band)))
+@@ -650,14 +669,14 @@
+ 	/* The vendor 98K firmware wraps the radio ring at 768 entries.
+ 	 * Clanker Kite consumes all 1536 entries and rejects other sizes.
+ 	 */
+-	if (airoha_npu_is_mt7916_rx_only(dev->npu->npu))
++	if (is_98k)
+ 		count = min_t(unsigned int, count, MT7915_NPU_RX_RING_SIZE);
+ 	else if (is_mt7916(&dev->mt76) && count != MT7915_RX_RING_SIZE)
+ 		return -EINVAL;
+ 
+ 	q->radio_regs = regs;
+ 	err = mt7915_npu_send(dev, band, WLAN_FUNC_SET_WAIT_PCIE_ADDR,
+-			      lower_32_bits(base + regs), GFP_KERNEL);
++			      lower_32_bits(pcie_addr), GFP_KERNEL);
+ 	if (err)
+ 		return err;
+ 	err = mt7915_npu_send(dev, band, WLAN_FUNC_SET_WAIT_DESC, count, GFP_KERNEL);
+@@ -677,8 +696,10 @@
+ 	mt76_wr(dev, regs + 8, count - 1);
+ 	mt76_wr(dev, regs + 0xc, 0);
+ 	dev_info(dev->mt76.dev,
+-		 "NPU band%u RX ring programmed (reg=0x%08x, rxd=0x%08x, ndesc=%u)\n",
+-		 band, lower_32_bits(base + regs), desc, count);
++		 "NPU band%u RX ring programmed (port=%u main_bar=0x%llx hif2_bar=0x%llx regs=0x%08x pcie_addr=0x%llx rxd=0x%08x ndesc=%u)\n",
++		 band, dev->npu->port, (unsigned long long)main_bar,
++		 (unsigned long long)hif2_bar, regs,
++		 (unsigned long long)pcie_addr, desc, count);
+ 	return 0;
+ }
+ 

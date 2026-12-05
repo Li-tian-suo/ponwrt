@@ -46,6 +46,26 @@
 
 Host Adapter 描述符按 512 项、每项 24 字节，数据区按 512 项、每项 4096 字节管理。不能把 Radio Ring 的 1536 项套用到 Host Adapter 或其他队列。
 
+## PCIe port 与 BAR 映射
+
+双 PCIe MT7916D 的硬件窗口由 HIF2 是否存在独立判断，可与 98K 或 Clanker 固件类型同时成立，但不得把 Clanker 归类为 98K。
+
+| 项目 | 当前设备候选值 | 用途 |
+| --- | --- | --- |
+| 主 PCIe 设备 | `0001:01:00.0` | Band0 |
+| 主 PCIe host bridge | `0x1fc20000` | 映射到 port 3 |
+| 主 PCIe BAR0 | `0x24100000` | Band0 Ring 基址 |
+| HIF2 PCIe 设备 | `0000:01:00.0` | Band1 |
+| HIF2 BAR0 | `0x20100000` | Band1 Ring 基址 |
+| Band0 RX Ring | `0x241d4540` | 1536 项 |
+| Band1 RX Ring | `0x201d8550` | 1536 项 |
+
+- `(is_98k || is_clanker) && is_mt7916() && dev->hif2` 时使用 port 2/3。
+- 主 host bridge 地址为参考实现中的第二类地址时映射到 port 3，第一类地址映射到 port 2。
+- Band1 的 `SET_WAIT_PCIE_ADDR` 使用 HIF2 PCIe BAR0 加实际 Ring 寄存器偏移。
+- 必须在相加后执行 32 位地址域检查；溢出返回 `-EOVERFLOW`。
+- 映射表是当前设备候选值。只有冷启动日志和设备状态确认后才能标成 `RUNTIME_PASS`。
+
 ## 地址与内存顺序
 
 - 宿主对 `base + regs` 做 32 位溢出检查。

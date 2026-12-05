@@ -21,17 +21,29 @@ while (( $# )); do
     esac
 done
 require_command git
-if ! git -C "$SOURCE_DIR" cat-file -e 'HEAD^{commit}' >/dev/null 2>&1; then
+
+fallback_git_dir="${GIT_FALLBACK_DIR:-$PROJECT_ROOT/git-review.git}"
+fallback_index="${GIT_FALLBACK_INDEX:-$PROJECT_ROOT/git-review.index}"
+if git -C "$SOURCE_DIR" cat-file -e 'HEAD^{commit}' >/dev/null 2>&1; then
+    git_cmd=(git -C "$SOURCE_DIR")
+    git_source="worktree"
+elif [[ -d "$fallback_git_dir" && -f "$fallback_index" ]] &&
+     env GIT_DIR="$fallback_git_dir" GIT_WORK_TREE="$SOURCE_DIR" GIT_INDEX_FILE="$fallback_index" \
+         git cat-file -e 'HEAD^{commit}' >/dev/null 2>&1; then
+    git_cmd=(env GIT_DIR="$fallback_git_dir" GIT_WORK_TREE="$SOURCE_DIR" GIT_INDEX_FILE="$fallback_index" git)
+    git_source="review-object-store"
+else
     die "Git metadata cannot resolve HEAD; source and artifacts were not modified" 111
 fi
-git -C "$SOURCE_DIR" status --short --branch | tee -a "$LOG_FILE"
+log "git source=$git_source"
+"${git_cmd[@]}" status --short --branch | tee -a "$LOG_FILE"
 if (( dry_run == 1 )); then
     exit 0
 fi
 [[ -n "$message" ]] || die "--message is required unless --dry-run is used" 112
-git -C "$SOURCE_DIR" add -- target/linux/airoha package/kernel/mt76 research tools
-git -C "$SOURCE_DIR" diff --cached --quiet && die "nothing staged for commit" 113
-git -C "$SOURCE_DIR" commit -m "$message"
+"${git_cmd[@]}" add -- target/linux/airoha package/kernel/mt76 research tools
+"${git_cmd[@]}" diff --cached --quiet && die "nothing staged for commit" 113
+"${git_cmd[@]}" commit -m "$message"
 if (( push == 1 )); then
-    git -C "$SOURCE_DIR" push origin "HEAD:$GIT_BRANCH"
+    "${git_cmd[@]}" push origin "HEAD:$GIT_BRANCH"
 fi

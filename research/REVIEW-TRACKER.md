@@ -6,8 +6,9 @@
 
 - 第一轮独立审查 commit：`1961402a7c6ac4602853012fab7467ce2d31b794`
 - 第二轮独立审查 commit：`0a91b942c5efc080739a6907eb0aaaa2958c15c4`
-- RX07 构建继续使用固定补丁集，本轮新发现不混入正在构建的镜像。
-- mt76 展开快照已用固定上游归档和完整补丁集重建。
+- RX08-A 当前云端基线：`9e38dc3f356047fba05e4082f1c13a8845a4b006`
+- RX08-A 仅处理 M09 的 MT7916D 双 PCIe port/BAR 映射。
+- 源码快照固定为 `research/source-snapshots/rx08-a/`，包含实际展开的 mt76 构建源码。
 
 ## 源码同步
 
@@ -51,20 +52,24 @@
 | M06 | P0 | `mt7915/npu.c:145-195`、`npu_hostadpt.c:63-93` | 固件 Word1 高位写入六位 `fwd_type`，宿主却按 `MT7915_NPU_RX_PART/PARTS` 解释分段号与总分段数。 | 建立完整 24 字节 Host-adapter 描述符 ABI 表，核对普通帧、分段帧、LAST、长度和转发元数据。 | CONFIRMED |
 | M07 | P1 | BA/STA 生命周期 | STA 删除、重连和 BA 会话重建时，共享 BA 状态及内存生命周期尚未完成审计。 | 与 K04 合并核对资源所有权和停止确认。 | CONFIRMED |
 | M08 | P0 | Clanker mailbox ABI 修复 | RX07 公共 NPU 驱动已按固件能力门控越界命令，并保留必要命令。 | 保留 RX07 实现。 | FIXED |
-| M09 | P0 | `mt7915/npu.c:403-449,630-682`、`npu_wifi_init.c:322-389` | 宿主只支持 PCIe port 0/1，且两频段都使用主设备 BAR0；Clanker 固件支持 port 0/1/2/3 双窗口映射。 | 根据 HIF2 实际 PCIe 资源和两条 Radio Ring 寄存器地址确定映射，禁止猜端口或寄存器试错。 | CONFIRMED |
+| M09 | P0 | `mt7915/npu.c:403-449,630-682`、`npu_wifi_init.c:322-389`；`139-mt76-mt7915-clanker-dual-pcie.patch` | 宿主只支持 PCIe port 0/1，且两频段都使用主设备 BAR0；Clanker 固件支持 port 0/1/2/3 双窗口映射。 | 已使用独立 Clanker 能力判断实现 port 2/3，并让 Band1 使用 HIF2 BAR0；保留 32 位溢出检查和 1536 项 Ring。模块与 APK 已编译，实机 port/BAR 日志与双频关联仍待验证。 | BUILD_PASS |
 
 ## 阶段划分
 
-1. RX07：完成现有构建和初始化验收。
-2. RX08：处理 M09 双 PCIe 窗口/BAR 契约与 C01 SRAM 全区间检查及失败传播。
-3. RX09：处理 M02、M06、M04/C04 的 DMA 生命周期、描述符 ABI、消费者启动与停止协议。
-4. RX10：处理 M05、M03、M07、K04 的 WCID、安全元数据、BA/STA 生命周期。
-5. RX11：处理 PPE、QDMA、WRED 及联合转发优化。
+1. RX07：完成 mailbox ABI 和双频初始化。当前 5 GHz 关联故障已收敛到 MT7916D 双 PCIe 映射。
+2. RX08-A：完成 M09 的 port 2/3 与 Band1 HIF2 BAR0 修复，当前为 `BUILD_PASS`。
+3. RX08-B：只有 RX08-A 实机证明 PCIe 映射已生效但 5 GHz 仍失败时，再处理 Host Adapter 生命周期或描述符 ABI。
+4. RX09：处理 C01 SRAM 全区间检查及失败传播。
+5. RX10：处理 M02、M06、M04/C04 的 DMA 生命周期、描述符 ABI、消费者启动与停止协议。
+6. RX11：处理 M05、M03、M07、K04 的 WCID、安全元数据、BA/STA 生命周期。
+7. RX12：处理 PPE、QDMA、WRED 及联合转发优化。
 
 ## 后续修复边界
 
-1. 优先处理 C01 的 SRAM 全区间检查及所有必要调用者失败传播。
-2. 随后处理 C04 的停止、排空、消费者确认与 DMA 生命周期。
+1. 先执行 RX08-A 实机验收，确认 port 3、Band1 HIF2 BAR0 和双频关联。
+2. 若 PCIe 映射成立但连接仍失败，再处理 Host Adapter 生命周期及 M06 描述符 ABI。
+3. 随后处理 C01 的 SRAM 全区间检查及所有必要调用者失败传播。
+4. 再处理 C04 的停止、排空、消费者确认与 DMA 生命周期。
 3. 核对 C07 的 Host-adapter 发布顺序，再决定持久化资源设计。
 4. 为 C06 建立 mailbox 长度契约。
 5. 下一 mt76 候选统一使用独立 Clanker 固件能力判断。

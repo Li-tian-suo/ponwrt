@@ -1,0 +1,6 @@
+label=rx08-a
+source_dir=/root/ponwrt-hg5585f-clanker-dev
+expanded_mt76_source=/root/ponwrt-v2.1-stage1/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mt76-2026.11.26~21c0868e
+build_dir=/root/ponwrt-v2.1-stage1
+kernel_build_dir=/root/ponwrt-v2.1-stage1/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581
+mt76_upstream=21c0868e12ee8a40705c83cae12d189aafad6a18
