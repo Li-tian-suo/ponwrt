@@ -1,0 +1,38 @@
+--- a/mt7915/pci.c
++++ b/mt7915/pci.c
+@@ -150,6 +150,10 @@
+ 		}
+ 
+ 		irq = pdev->irq;
++	} else if (is_mt7916(mdev) &&
++		   !mtk_wed_get_rx_capa(&mdev->mmio.wed)) {
++		/* TX-only WED does not replace the second PCIe RX path. */
++		hif2 = mt7915_pci_init_hif2(pdev);
+ 	}
+ 
+ 	ret = devm_request_irq(mdev->dev, irq, mt7915_irq_handler,
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -470,7 +470,8 @@
+ 			u8 wed_control_rx1 = is_mt7915(mdev) ? 1 : 2;
+ 
+ 			mt76_set(dev, MT_WFDMA_HOST_CONFIG,
+-				 MT_WFDMA_HOST_CONFIG_WED);
++				 MT_WFDMA_HOST_CONFIG_WED |
++				 (dev->hif2 ? MT_WFDMA_HOST_CONFIG_PDMA_BAND : 0));
+ 			mt76_wr(dev, MT_WFDMA_WED_RING_CONTROL,
+ 				FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX0, 18) |
+ 				FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX1, 19) |
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -724,6 +724,10 @@
+ 	if (mtk_wed_device_attach(wed))
+ 		return 0;
+ 
++	/* Match the TX-free interrupt on MT7916 TX-only WED. */
++	if (is_mt7916(&dev->mt76) && !mtk_wed_get_rx_capa(wed))
++		wed->wlan.rx_tbit[0] = wed->wlan.txfree_tbit;
++
+ 	*irq = wed->irq;
+ 	dev->mt76.dma_dev = wed->dev;
+ 

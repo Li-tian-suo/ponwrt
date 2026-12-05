@@ -1,0 +1,54 @@
+Subject: mt7915: match NPU RX ring size to firmware contract
+
+Program the WFDMA radio ring with the MT7915 default size and clamp the
+size only for the vendor 98K RX-only firmware. Clanker Kite consumes the
+full 1536-entry ring, so reject a mismatched host configuration before any
+PCIe register or mailbox state is changed.
+
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -562,7 +562,7 @@
+ 
+ 		if (mt7915_npu_active(dev))
+ 			ret = mt7915_npu_rx_ring(dev, MT_RXQ_MAIN,
+-						MT7915_NPU_RX_RING_SIZE,
++						MT7915_RX_RING_SIZE,
+ 						MT_RXQ_RING_BASE(MT_RXQ_MAIN) +
+ 						MT_RXQ_ID(MT_RXQ_MAIN) * 0x10);
+ 		else
+@@ -608,7 +608,7 @@
+ 		/* rx data queue for band1 */
+ 		if (mt7915_npu_active(dev))
+ 			ret = mt7915_npu_rx_ring(dev, MT_RXQ_BAND1,
+-						MT7915_NPU_RX_RING_SIZE,
++						MT7915_RX_RING_SIZE,
+ 						MT_RXQ_RING_BASE(MT_RXQ_BAND1) +
+ 						hif1_ofs +
+ 						MT_RXQ_ID(MT_RXQ_BAND1) * 0x10);
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -634,11 +634,24 @@
+ 	u32 desc;
+ 	int err;
+ 
++	if (!dev->npu || !count)
++		return -EINVAL;
++	if (qid != MT_RXQ_MAIN && qid != MT_RXQ_BAND1)
++		return -EINVAL;
+ 	if (upper_32_bits(base + regs))
+ 		return -EOVERFLOW;
+ 	q = &dev->npu->q[band];
+ 	if (!(dev->npu->band_mask & BIT(band)))
+ 		return -EINVAL;
++
++	/* The vendor 98K firmware wraps the radio ring at 768 entries.
++	 * Clanker Kite consumes all 1536 entries and rejects other sizes.
++	 */
++	if (airoha_npu_is_mt7916_rx_only(dev->npu->npu))
++		count = min_t(unsigned int, count, MT7915_NPU_RX_RING_SIZE);
++	else if (is_mt7916(&dev->mt76) && count != MT7915_RX_RING_SIZE)
++		return -EINVAL;
++
+ 	q->radio_regs = regs;
+ 	err = mt7915_npu_send(dev, band, WLAN_FUNC_SET_WAIT_PCIE_ADDR,
+ 			      lower_32_bits(base + regs), GFP_KERNEL);

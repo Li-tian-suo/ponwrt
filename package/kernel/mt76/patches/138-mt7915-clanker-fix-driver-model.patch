@@ -1,0 +1,20 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -30,6 +30,8 @@
+ #define MT7915_NPU_PPE_FOE_UNHIT	0x0d
+ #define MT7915_NPU_PPE_HIT_UNBIND	0x0e
+ #define MT7916_NPU_98K_DRIVER_MODEL	2
++/* Clanker Kite uses index 2 for MT7916, unlike the host enum's value 3. */
++#define MT7916_NPU_KITE_DRIVER_MODEL	2
+ 
+ /* ClankerNPU host receive descriptor, 24 bytes on the wire. */
+ struct mt7915_npu_desc {
+@@ -430,7 +432,7 @@
+ 		return PTR_ERR(npu);
+ 	is_98k = airoha_npu_is_mt7916_rx_only(npu);
+ 	model = is_98k ? MT7916_NPU_98K_DRIVER_MODEL :
+-		is_mt7916(&dev->mt76) ? AIROHA_NPU_WLAN_MT7916 :
++		is_mt7916(&dev->mt76) ? MT7916_NPU_KITE_DRIVER_MODEL :
+ 		    (dev->dbdc_support ? AIROHA_NPU_WLAN_MT7915_DBDC : AIROHA_NPU_WLAN_MT7915);
+ 
+ 	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
