@@ -1,0 +1,148 @@
+/*
+ * AN75XX NPU firmware - NPU bridge
+ *
+ * DMA channels between the NPU and the host packet buffers: two on
+ * AN7552, four on AN7583, eight on AN7581.
+ */
+
+#include "npu_internal.h"
+
+
+/* ================================================================
+ * NPU bridge (DMA channels between NPU and host)
+ * ================================================================ */
+
+#if defined(AN7581)
+#define NPU_BRIDGE_CH_NUM	8
+#elif defined(AN7583)
+#define NPU_BRIDGE_CH_NUM	4
+#else
+#define NPU_BRIDGE_CH_NUM	2
+#endif
+
+u32 npu_bridge_addr(void)
+{
+	return npu_bridge_base + 0x10000;
+}
+
+void npu_bridge_buf_init(void)
+{
+	u32 i, phys;
+	u32 *ch_status;
+
+	npu_bridge_base = sram_buf_alloc(129);
+	npu_printf("npuBridgeBase=%x\n", npu_bridge_base);
+	phys = npu_bridge_base & 0x1FFFFFFF;
+	REG32(0x1EC12008) = phys;
+	npu_printf("%s: NPU_BRIDGE_BASE_PACKET_BUFFER(0x%x)=0x%x, NPU_BRIDGE_PACKET_BUF_SIZE:0x%x\n",
+		   "npu_bridge_buf_init", 0x1EC12008, phys, 0x10000);
+
+	REG32(0x1EC12010) = 0x40800;
+	REG32(0x1EC12018) = 1;
+
+	delay_1ms(10);
+
+	for (i = 0; i < NPU_BRIDGE_CH_NUM; i++) {
+		ch_status = (u32 *)(0x1EC12210 + i * 16);
+		if (*ch_status & 1)
+			npu_printf("npu bridge channel-%d buf init sucess\n", i);
+		else
+			npu_printf("npu bridge channel-%d buf init fail\n", i);
+		*ch_status = 1;
+	}
+}
+
+/* Hand one segment to a bridge channel, w0 last. */
+int npu_bridge_egress(u32 ch, u32 w0, u32 w1, u32 w2,
+		      u32 w3, u32 w4, u32 w5, u32 w6)
+{
+	u32 base;
+
+	if ((REG32(0x1EC12050 + ch * 4) & 0xFF00) == 0) {
+		NDBG_CNT(NC_BRIDGE_EGRESS_FAIL);
+		npu_printf("npu bridge egress fail, channel-%d, epkt_info_w0=%x, epkt_info_w1=%x, epkt_info_w2=0x%x \n",
+			   ch, w0, w1, w2);
+		return -1;
+	}
+
+	base = 0x1EC12100 + ch * 32;
+	REG32(base + 0x04) = w1;
+	REG32(base + 0x08) = w2;
+	REG32(base + 0x0C) = w3;
+	REG32(base + 0x10) = w4;
+	REG32(base + 0x14) = w5;
+	REG32(base + 0x18) = w6;
+	REG32(base + 0x00) = w0;
+	return 0;
+}
+
+#ifdef HAS_TUNNEL
+/* drop whatever reassembly holds */
+static void tunnel_reasm_flush(void)
+{
+	if (tunnel_v4_reasm_desc != 0) {
+		tunnel_pkt_drop(7, tunnel_v4_reasm_len, tunnel_v4_reasm_desc);
+		tunnel_v4_reasm_desc = 0;
+		tunnel_v4_reasm_len = 0;
+		tunnel_v4_reasm_hdroff = 0;
+	}
+	if (tunnel_v6_reasm_desc != 0) {
+		tunnel_pkt_drop(7, tunnel_v6_reasm_len, tunnel_v6_reasm_desc);
+		tunnel_v6_reasm_desc = 0;
+		tunnel_v6_reasm_len = 0;
+		tunnel_v6_reasm_hdroff = 0;
+	}
+}
+
+/* op 0 dumps the bridge counters, 1 resets them, 2 flushes
+ * reassembly */
+void npu_bridge_debug(u32 op)
+{
+	u32 ch, r;
+
+	if (op == 1) {
+		REG32(0x1EC12370) = 1;
+		return;
+	}
+	if (op == 2) {
+		tunnel_reasm_flush();
+		return;
+	}
+	if (op != 0)
+		return;
+
+	r = 0x1EC12290;
+	npu_printf("NPU_BRIDGE_DBG_FSM_ST            (0x%08x) = 0x%08lx\n", r, REG32(r));
+	r += 4;
+	npu_printf("NPU_BRIDGE_DBG_PKTBUF_FREE_SIZE  (0x%08x) = 0x%08lx\n", r, REG32(r));
+	r += 4;
+	npu_printf("NPU_BRIDGE_DBG_TXMBI_INCNT       (0x%08x) = 0x%08lx\n", r, REG32(r));
+	r += 4;
+	npu_printf("NPU_BRIDGE_DBG_TXCMD_INCNT       (0x%08x) = 0x%08lx\n", r, REG32(r));
+	r += 4;
+	npu_printf("NPU_BRIDGE_DBG_TXCMD_OUTCNT      (0x%08x) = 0x%08lx\n", r, REG32(r));
+	r += 4;
+	npu_printf("NPU_BRIDGE_DBG_RXCMD_INCNT       (0x%08x) = 0x%08lx\n", r, REG32(r));
+	r += 4;
+	npu_printf("NPU_BRIDGE_DBG_RXCMD_OUTCNT      (0x%08x) = 0x%08lx\n", r, REG32(r));
+	r += 4;
+	npu_printf("NPU_BRIDGE_DBG_RXMBI_OUTCNT      (0x%08x) = 0x%08lx\n", r, REG32(r));
+
+	for (ch = 0; ch < NPU_BRIDGE_CH_NUM; ch++) {
+		r = 0x1EC122B0 + 4 * ch;
+		npu_printf("NPU_BRIDGE_DBG_TXMBI_INCNT_CH(%d)  (0x%08x) = 0x%08lx\n",
+			   ch, r, REG32(r));
+		npu_printf("NPU_BRIDGE_DBG_TXCMD_INCNT_CH(%d)  (0x%08x) = 0x%08lx\n",
+			   ch, r + 32, REG32(r + 32));
+		npu_printf("NPU_BRIDGE_DBG_TXCMD_OUTCNT_CH(%d) (0x%08x) = 0x%08lx\n",
+			   ch, r + 64, REG32(r + 64));
+		npu_printf("NPU_BRIDGE_DBG_RXCMD_INCNT_CH(%d)  (0x%08x) = 0x%08lx\n",
+			   ch, r + 96, REG32(r + 96));
+		npu_printf("NPU_BRIDGE_DBG_RXCMD_OUTCNT_CH(%d) (0x%08x) = 0x%08lx\n",
+			   ch, r + 128, REG32(r + 128));
+		npu_printf("NPU_BRIDGE_DBG_RXMBI_OUTCNT_CH(%d) (0x%08x) = 0x%08lx\n",
+			   ch, r + 160, REG32(r + 160));
+	}
+}
+#endif
+
