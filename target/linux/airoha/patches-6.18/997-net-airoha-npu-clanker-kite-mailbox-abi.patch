@@ -1,0 +1,149 @@
+--- a/drivers/net/ethernet/airoha/airoha_npu.c	2026-12-05 22:11:32.983437199 +0800
++++ b/drivers/net/ethernet/airoha/airoha_npu.c	2026-12-05 22:11:32.994742799 +0800
+@@ -175,7 +175,7 @@
+ 				 u16 reply_len)
+ {
+ 	struct airoha_npu_core *core = &npu->cores[0]; /* FIXME: core */
+-	u32 val, offset = 0;
++	u32 val, ctrl3 = 0, offset = 0;
+ 	int ret;
+ 
+ 	if (len > AIROHA_NPU_MBOX_SIZE)
+@@ -208,6 +208,7 @@
+ 					      REG_CR_MBQ0_CTRL(3) + offset,
+ 					      val, (val & MBOX_MSG_DONE),
+ 					      100, AIROHA_NPU_MBOX_TIMEOUT_US);
++	ctrl3 = val;
+ 	if (!ret && FIELD_GET(MBOX_MSG_STATUS, val) != NPU_MBOX_SUCCESS)
+ 		ret = -EINVAL;
+ 
+@@ -219,6 +220,17 @@
+ 
+ 	spin_unlock_bh(&core->lock);
+ 
++	if (ret && func_id == NPU_FUNC_WIFI &&
++	    len >= offsetof(struct wlan_mbox_data, d)) {
++		const struct wlan_mbox_data *wlan_data = data;
++
++		dev_err_ratelimited(npu->dev,
++				    "wlan mailbox failed: slot=0 type=%u cmd=%u ifindex=%u len=%d ctrl3=0x%08x status=%lu errno=%d\n",
++				    wlan_data->func_type, wlan_data->func_id,
++				    wlan_data->ifindex, len, ctrl3,
++				    FIELD_GET(MBOX_MSG_STATUS, ctrl3), ret);
++	}
++
+ 	if (ret == -ETIMEDOUT)
+ 		dev_err_ratelimited(npu->dev,
+ 				    "mailbox function %d timed out\n",
+@@ -497,6 +509,11 @@
+ 	return err;
+ }
+ 
++static bool airoha_npu_wlan_is_mt7916_limited(struct airoha_npu *npu)
++{
++	return npu->mt7916_rx_only || npu->clanker_kite;
++}
++
+ static int airoha_npu_wlan_msg_send(struct airoha_npu *npu, int ifindex,
+ 				    enum airoha_npu_wlan_set_cmd func_id,
+ 				    void *data, int data_len, gfp_t gfp)
+@@ -504,6 +521,10 @@
+ 	struct wlan_mbox_data *wlan_data;
+ 	int err, len;
+ 
++	if (airoha_npu_wlan_is_mt7916_limited(npu) &&
++	    func_id >= WLAN_FUNC_SET_WAIT_HWNAT_INIT)
++		return -EOPNOTSUPP;
++
+ 	len = sizeof(*wlan_data) + data_len;
+ 	wlan_data = kzalloc(len, gfp);
+ 	if (!wlan_data)
+@@ -527,8 +548,8 @@
+ 	struct wlan_mbox_data *wlan_data;
+ 	int err, len;
+ 
+-	if (npu->mt7916_rx_only &&
+-	    func_id == WLAN_FUNC_GET_WAIT_NPU_VERSION)
++	if (airoha_npu_wlan_is_mt7916_limited(npu) &&
++	    func_id >= WLAN_FUNC_GET_WAIT_NPU_VERSION)
+ 		return -EOPNOTSUPP;
+ 
+ 	len = sizeof(*wlan_data) + data_len;
+@@ -570,6 +591,7 @@
+ static int airoha_npu_wlan_init_memory(struct airoha_npu *npu)
+ {
+ 	enum airoha_npu_wlan_set_cmd cmd = WLAN_FUNC_SET_WAIT_NPU_BAND0_ONCPU;
++	bool limited_mt7916_abi = airoha_npu_wlan_is_mt7916_limited(npu);
+ 	u32 val = 0;
+ 	int err;
+ 
+@@ -578,7 +600,7 @@
+ 	if (err)
+ 		return err;
+ 
+-	if (!npu->mt7916_rx_only &&
++	if (!limited_mt7916_abi &&
+ 	    of_property_match_string(npu->dev->of_node, "memory-region-names",
+ 				     "tx-bufid") >= 0) {
+ 		cmd = WLAN_FUNC_SET_WAIT_TX_BUF_CHECK_ADDR;
+@@ -593,7 +615,7 @@
+ 	if (err)
+ 		return err;
+ 
+-	if (!npu->mt7916_rx_only &&
++	if (!limited_mt7916_abi &&
+ 	    of_property_match_string(npu->dev->of_node, "memory-region-names",
+ 				     "tx-pkt") >= 0) {
+ 		cmd = WLAN_FUNC_SET_WAIT_TX_PKT_BUF_ADDR;
+@@ -840,6 +862,8 @@
+ 
+ 	npu->mt7916_rx_only =
+ 		of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx");
++	npu->clanker_kite =
++		of_property_read_bool(dev->of_node, "airoha,npu-clanker-kite");
+ 	if (npu->mt7916_rx_only) {
+ 		npu->hostadpt_desc =
+ 			dmam_alloc_coherent(dev, AIROHA_NPU_HOSTADPT_TOTAL_BYTES,
+@@ -872,6 +896,8 @@
+ 		dev_info(dev,
+ 			 "MT7916 98K RX-only NPU booted (hostadpt=%pad)\n",
+ 			 &npu->hostadpt_desc_dma);
++	else if (npu->clanker_kite)
++		dev_info(dev, "MT7916 Clanker Kite RX-only NPU booted\n");
+ 	else if (!airoha_npu_wlan_msg_get(npu, 0,
+ 					  WLAN_FUNC_GET_WAIT_NPU_VERSION,
+ 					  &val, sizeof(val), GFP_KERNEL))
+--- a/include/linux/soc/airoha/airoha_offload.h	2026-12-05 22:11:32.999649899 +0800
++++ b/include/linux/soc/airoha/airoha_offload.h	2026-12-05 22:11:33.004408099 +0800
+@@ -220,6 +220,7 @@
+ 	void *hostadpt_desc;
+ 	dma_addr_t hostadpt_desc_dma;
+ 	bool mt7916_rx_only;
++	bool clanker_kite;
+ 
+ 	struct {
+ 		int (*ppe_init)(struct airoha_npu *npu);
+@@ -305,6 +306,11 @@
+ {
+ 	return npu && npu->mt7916_rx_only;
+ }
++
++static inline bool airoha_npu_is_clanker_kite(struct airoha_npu *npu)
++{
++	return npu && npu->clanker_kite;
++}
+ #else
+ static inline struct airoha_npu *airoha_npu_get(struct device *dev)
+ {
+@@ -364,6 +370,11 @@
+ {
+ 	return false;
+ }
++
++static inline bool airoha_npu_is_clanker_kite(struct airoha_npu *npu)
++{
++	return false;
++}
+ #endif
+ 
+ #endif /* AIROHA_OFFLOAD_H */
