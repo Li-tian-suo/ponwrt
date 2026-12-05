@@ -5,6 +5,7 @@
 ## 当前审查基线
 
 - 第一轮独立审查 commit：`1961402a7c6ac4602853012fab7467ce2d31b794`
+- 第二轮独立审查 commit：`0a91b942c5efc080739a6907eb0aaaa2958c15c4`
 - RX07 构建继续使用固定补丁集，本轮新发现不混入正在构建的镜像。
 - mt76 展开快照已用固定上游归档和完整补丁集重建。
 
@@ -33,16 +34,32 @@
 | K01 | P0 | `997-net-airoha-npu-clanker-kite-mailbox-abi.patch` | 已增加 `airoha_npu_is_clanker_kite()` 和 Clanker DTS 属性，门控命令 31-33、GET 10 及不需要的 TX 内存初始化，保留必要 PKT、BA 和 CPU 转发命令。 | FIXED |
 | K02 | 待定 | 待后续审查 | 尚未建立独立证据。 | OPEN |
 | K03 | P1 | 997 补丁 | 已增加 mailbox slot、type、cmd、ifindex、len、CTRL3、status 和 errno 的精简失败日志。 | FIXED |
-| K04 | 待定 | 待后续审查 | 尚未建立独立证据。 | OPEN |
+| K04 | P1 | BA 内存与 BA 生命周期 | DTS 的 BA 预留区、动态 BA 池和 STA 生命周期之间的所有权尚未闭合，不能在缺少停止确认时释放或复用。 | CONFIRMED |
 | K05 | 待定 | 待后续审查 | 尚未建立独立证据。 | OPEN |
 | K06 | 待定 | 待后续审查 | 尚未建立独立证据。 | OPEN |
 
 ## mt76
 
-| 编号 | 优先级 | 状态 | 当前结论 |
-| --- | --- | --- | --- |
-| MT76-137-138 | P1 | OPEN | RX07 的 137/138 仍使用 `is_mt7916()` 识别 Clanker 特性，下一候选应改用 Airoha NPU 的独立 Clanker 能力判断，不混入 RX07 构建。 |
-| M01-M08 | 待定 | OPEN | 原始编号的完整审查正文尚未恢复到仓库，继续保留待审状态，不虚构文件、行号或结论。 |
+| 编号 | 优先级 | 源码位置 | 缺陷证据 | 修复方案 | 状态 |
+| --- | --- | --- | --- | --- | --- |
+| MT76-137-138 | P1 | 137/138 补丁 | RX07 的 137/138 仍使用 `is_mt7916()` 识别 Clanker 特性。 | 下一 mt76 候选改用 Airoha NPU 的独立 Clanker 固件能力判断，不混入 RX07 构建。 | CONFIRMED |
+| M01 | P0 | RX07 mailbox ABI | 已修复 Clanker 命令 30 语义冲突及 MT7916 DRIVER_MODEL 索引。 | 保留 RX06/RX07 实现。 | FIXED |
+| M02 | P0 | `mt7915/npu.c:685-757` | `mt7915_npu_start()` 逐条检查并发布，`priv->published = true` 在下一轮循环才设置，部分发布后失败可能留下活动 Ring。 | 拆为完整校验、全部初始化、精确记录每条 Ring 发布状态，并在消费者启动确认后再开放数据路径。 | CONFIRMED |
+| M03 | P1 | NPU RX 安全元数据来源 | 尚未证明宿主解析的安全相关元数据全部来自可信固件状态，且不受旧描述符或部分更新影响。 | 逐字段追踪生产者和消费者，建立来源、初始化和失效规则。 | CONFIRMED |
+| M04 | P0 | `npu_wifi_init.c` 的 `SET_DESC` 路径 | `SET_DESC` 已设置 `rxd_*_init_done`，Clanker 消费者可能早于宿主 start 运行；`NPU_INIT_DONE` 仍为空操作。 | 将描述符初始化与消费者启动拆成明确阶段，并实现可确认的 INIT_DONE 协议。 | CONFIRMED |
+| M05 | P1 | WCID 与 BA 契约 | 不能仅把 WCID 上限 150 改为 300，必须核对全局/局部 WCID、频段和 8 位 mailbox 编码。 | 建立 WCID 编码、范围、频段和 BA 会话契约后再修改上限。 | CONFIRMED |
+| M06 | P0 | `mt7915/npu.c:145-195`、`npu_hostadpt.c:63-93` | 固件 Word1 高位写入六位 `fwd_type`，宿主却按 `MT7915_NPU_RX_PART/PARTS` 解释分段号与总分段数。 | 建立完整 24 字节 Host-adapter 描述符 ABI 表，核对普通帧、分段帧、LAST、长度和转发元数据。 | CONFIRMED |
+| M07 | P1 | BA/STA 生命周期 | STA 删除、重连和 BA 会话重建时，共享 BA 状态及内存生命周期尚未完成审计。 | 与 K04 合并核对资源所有权和停止确认。 | CONFIRMED |
+| M08 | P0 | Clanker mailbox ABI 修复 | RX07 公共 NPU 驱动已按固件能力门控越界命令，并保留必要命令。 | 保留 RX07 实现。 | FIXED |
+| M09 | P0 | `mt7915/npu.c:403-449,630-682`、`npu_wifi_init.c:322-389` | 宿主只支持 PCIe port 0/1，且两频段都使用主设备 BAR0；Clanker 固件支持 port 0/1/2/3 双窗口映射。 | 根据 HIF2 实际 PCIe 资源和两条 Radio Ring 寄存器地址确定映射，禁止猜端口或寄存器试错。 | CONFIRMED |
+
+## 阶段划分
+
+1. RX07：完成现有构建和初始化验收。
+2. RX08：处理 M09 双 PCIe 窗口/BAR 契约与 C01 SRAM 全区间检查及失败传播。
+3. RX09：处理 M02、M06、M04/C04 的 DMA 生命周期、描述符 ABI、消费者启动与停止协议。
+4. RX10：处理 M05、M03、M07、K04 的 WCID、安全元数据、BA/STA 生命周期。
+5. RX11：处理 PPE、QDMA、WRED 及联合转发优化。
 
 ## 后续修复边界
 
@@ -52,3 +69,4 @@
 4. 为 C06 建立 mailbox 长度契约。
 5. 下一 mt76 候选统一使用独立 Clanker 固件能力判断。
 6. 不重复修改已完成的 C02、C03、DMA 地址域、1536 Ring 检查及冷初始化失败回收。
+7. 所有编译通过只记为 `BUILD_PASS`，必须有对应实机证据后才能记为 `RUNTIME_PASS`。
