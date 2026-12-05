@@ -1,9 +1,55 @@
 #!/bin/sh
-# Short-lived configuration transaction; no monitoring daemon.
+# Reboot-aware WAN transaction; persistent backup and one-shot boot guard.
 . /lib/functions.sh
 . /usr/share/libubox/jshn.sh
 BASE=/etc/wedppe-backup
-STATE=/tmp/wedppe-transaction
+STATE=/etc/wedppe-transaction
+LEGACY=/tmp/wedppe-transaction
+LOCK=/tmp/wedppe-router.lock
+GUARD=/etc/init.d/wedppe-wan
+TIMEOUT=300
+umask 077
+WORK=
+LOCKED=0
+TEMPSTATE=
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; [ -z "$TEMPSTATE" ] || rm -rf "$TEMPSTATE"; [ "$LOCKED" = 0 ] || rmdir "$LOCK" 2>/dev/null; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+lock() { mkdir "$LOCK" 2>/dev/null || return 1; LOCKED=1; }
+boot_id() { cat /proc/sys/kernel/random/boot_id; }
+now_up() { awk '{print int($1)}' /proc/uptime; }
+read_state() { cat "$STATE/$1" 2>/dev/null; }
+phase() { read_state phase; }
+set_state() { printf '%s\n' "$2" > "$STATE/$1.new" && mv -f "$STATE/$1.new" "$STATE/$1"; }
+copy_atomic() {
+ local src="$1" dst="$2" tmp
+ [ -f "$src" ] && [ ! -L "$dst" ] && { [ -f "$dst" ] || [ ! -e "$dst" ]; } || return 1
+ tmp=$(mktemp "$dst.wedppe.XXXXXX") || return 1
+ cp -p "$src" "$tmp" && mv -f "$tmp" "$dst" || { rm -f "$tmp"; return 1; }
+}
+module_valid() { case "$1" in /etc/modules.d/*) [ "${1#/etc/modules.d/}" = "${1##*/}" ] && [ -f "$1" ] ;; *) return 1 ;; esac; }
+restore_files() {
+ local mp; mp=$(read_state module_path); module_valid "$mp" || return 1
+ copy_atomic "$STATE/network" /etc/config/network && copy_atomic "$STATE/firewall" /etc/config/firewall && copy_atomic "$STATE/module" "$mp" && sync
+}
+clear_state() {
+ local retired; retired=$(mktemp -d /etc/wedppe-finished.XXXXXX) || return 1
+ if ! mv "$STATE" "$retired/state"; then rmdir "$retired"; return 1; fi
+ sync; rm -rf "$retired"
+}
+rollback_state() {
+ local current; current=$(boot_id); [ -n "$current" ] || return 1
+ restore_files || return 1
+ if [ "$current" = "$(read_state saved_boot)" ]; then clear_state; else
+  set_state rollback_boot "$current" && set_state phase rollback_reboot && sync || return 1
+  setsid "$SELF" reboot_pending "$(read_state id)" </dev/null >/dev/null 2>&1 &
+ fi
+}
+require_idle() { [ ! -e "$STATE" ] && [ ! -f "$LEGACY/pending" ] || err '已有待处理事务，请先确认或回退'; }
+check_uci() { [ -z "$(uci -q changes network)" ] && [ -z "$(uci -q changes firewall)" ] || err '存在其他未提交的网络或防火墙修改，请先处理'; }
+file_hash() { sha256sum < "$1" | cut -d' ' -f1; }
+plan_id() { { file_hash "$WORK/orig.network"; file_hash "$WORK/orig.firewall"; file_hash "$WORK/orig.module"; printf '%s\n' "$PORT" "$VID" "$WED" "$HW" "$MOD"; } | sha256sum | cut -d' ' -f1; }
+current_matches() { cmp -s "$WORK/orig.network" /etc/config/network && cmp -s "$WORK/orig.firewall" /etc/config/firewall && cmp -s "$WORK/orig.module" "$MOD"; }
 SELF=/usr/libexec/wedppe-router
 err() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump; exit 0; }
 u() { uci -c "$WORK" -P "$WORK/delta" "$@"; }
@@ -20,24 +66,12 @@ bridge_ports() {
  if [ "$name" = br-lan ]; then
   FOUND=1
   case "$OLD" in lan[1-4]) [ "$OLD" = "$PORT" ] || case " $out " in *" $OLD "*) ;; *) out="$out $OLD" ;; esac ;; esac
+ else
+  return 0
  fi
+ [ -n "$(printf '%s' "$out" | tr -d ' ')" ] || err '切换将移除所有 LAN 端口'
  u -q delete "network.$s.ports"
- for p in $out; do u add_list "network.$s.ports=$p"; done
-}
-vlan_ports() {
- local s="$1" p out='' suffix='' moved=0
- for p in $(u -q get "network.$s.ports"); do
-  if [ "${p%%:*}" = "$PORT" ]; then
-   [ "$(u -q get "network.$s.device")" = br-lan ] || err '所选端口属于其他 VLAN 网桥'
-   suffix=${p#"$PORT"}; moved=1; continue
-  fi
-  out="$out $p"
- done
- if [ "$moved" = 1 ]; then
-  case "$OLD" in lan[1-4]) [ "$OLD" = "$PORT" ] || out="$out $OLD$suffix" ;; esac
- fi
- u -q delete "network.$s.ports"
- for p in $out; do u add_list "network.$s.ports=$p"; done
+ for p in $out; do u add_list "network.$s.ports=$p" || err '无法修改 LAN 端口'; done
 }
 make_plan() {
  case "$PORT" in lan[1-4]|pon0) ;; *) err '仅允许选择 PON 或 LAN1–LAN4' ;; esac
@@ -45,22 +79,25 @@ make_plan() {
  case "$VID" in ''|*[!0-9]*|?????*) err 'VLAN 必须为 0–4094' ;; esac
  VID=$(printf '%s' "$VID" | sed 's/^0*//'); VID=${VID:-0}
  [ "$VID" -le 4094 ] || err 'VLAN 超出范围'
- case "$WED:$HW" in [01]:[01]) ;; *) err '开关值无效' ;; esac
+ case "$WED" in ''|0|1) ;; *) err 'WED 开关值无效' ;; esac
+ case "$HW" in ''|0|1) ;; *) err 'PPE 开关值无效' ;; esac
  [ -f /etc/config/network ] || err '缺少网络配置'
  MOD=$(module_path) || err '未找到可持久化的 mt7915e 模块配置'
  WORK=$(mktemp -d /tmp/wedppe-plan.XXXXXX) || err '无法创建配置预览'
  mkdir -p "$WORK/delta"
-  trap 'rm -rf "$WORK"' EXIT
  cp /etc/config/network /etc/config/firewall "$WORK/" || err '无法复制配置'
- cp "$MOD" "$WORK/module"
+ cp "$MOD" "$WORK/module" || err '无法复制模块配置'
+ cp "$WORK/network" "$WORK/orig.network" && cp "$WORK/firewall" "$WORK/orig.firewall" && cp "$WORK/module" "$WORK/orig.module" || err '无法建立预览快照'
  [ -z "$(sections network switch)" ] || err '当前为 swconfig 拓扑，未支持自动切换'
  OLDDEV=$(u -q get network.wan.device); OLD=${OLDDEV%%.*}
  [ -n "$OLDDEV" ] || err '未找到 network.wan.device'
+ case "$OLD" in lan[1-4]|pon0) ;; *) err '当前 WAN 拓扑不是支持的单端口模式' ;; esac
  [ "$(u -q get network.lan.device | cut -d. -f1)" = br-lan ] || err 'LAN 不是 br-lan，拒绝自动修改'
  for s in $(sections network interface); do
   case "$s" in wan|wan6|lan) continue ;; esac
   d=$(u -q get "network.$s.device")
   [ "${d%%.*}" != "$PORT" ] || err "端口被接口 $s 使用"
+  if [ "$OLD" != "$PORT" ]; then case "$OLD" in lan[1-4]) [ "${d%%.*}" != "$OLD" ] || err "原 WAN 端口被接口 $s 使用，不能自动归还 LAN" ;; esac; fi
  done
  # Custom VLAN subdevices cannot be silently repurposed.
  for s in $(sections network device); do
@@ -68,107 +105,172 @@ make_plan() {
   if [ "$d" = "$PORT" ] && [ "$(u -q get "network.$s.name")" != "$OLDDEV" ]; then err '端口上存在自定义 VLAN 设备，请先整理网络配置'; fi
  done
  FOUND=0
- for s in $(sections network device); do bridge_ports "$s"; done
- [ "$FOUND" = 1 ] || err '未找到 br-lan 桥设备'
- for s in $(sections network bridge-vlan); do vlan_ports "$s"; done
+ if [ "$OLD" != "$PORT" ]; then
+  [ -z "$(sections network bridge-vlan)" ] || err '检测到 bridge-vlan 自定义拓扑，请先手动确认端口 VLAN 归属'
+  for s in $(sections network device); do bridge_ports "$s"; done
+  [ "$FOUND" = 1 ] || err '未找到 br-lan 桥设备'
+ fi
  DEVICE=$PORT; [ "$VID" = 0 ] || DEVICE="$PORT.$VID"
- u set "network.wan.device=$DEVICE"
+ u set "network.wan.device=$DEVICE" || err '无法修改 WAN 设备'
  # wan6 follows the WAN uplink only while it is bound to the same device;
  # a separate PON/DS-Lite wan6 must keep its own device.
  W6=$(u -q get network.wan6.device)
- if [ -n "$W6" ] && [ "${W6%%.*}" = "$OLD" ]; then u set "network.wan6.device=$DEVICE"; fi
- LANZONE=''; WANZONE=''
- for s in $(sections firewall zone); do
-  name=$(u -q get "firewall.$s.name")
-  [ "$name" = lan ] && LANZONE="$s"
-  [ "$name" = wan ] && WANZONE="$s"
- done
- [ -n "$LANZONE" ] && [ -n "$WANZONE" ] || err '未找到标准 lan/wan 防火墙区域'
- for s in $(sections firewall zone); do
-  out=''
-  for n in $(u -q get "firewall.$s.network"); do
-   case "$n" in wan|wan6) continue ;; esac
-   out="$out $n"
-  done
-  u -q delete "firewall.$s.network"
-  for n in $out; do u add_list "firewall.$s.network=$n"; done
- done
- u add_list "firewall.$WANZONE.network=wan"
- u -q get network.wan6 >/dev/null && u add_list "firewall.$WANZONE.network=wan6"
- case " $(u -q get "firewall.$LANZONE.network") " in *' lan '*) ;; *) u add_list "firewall.$LANZONE.network=lan" ;; esac
- u set "firewall.$WANZONE.masq=1"; u set "firewall.$WANZONE.mtu_fix=1"
- # Zone device selectors bypass logical network membership; refuse rather than
- # silently retaining conflicting WAN/LAN classification.
- for s in $(sections firewall zone); do
-  for d in $(u -q get "firewall.$s.device"); do
-   case "$d" in lan[1-4]|lan[1-4].*|br-lan*) err '防火墙使用直接设备匹配，请先改为逻辑 lan/wan 区域';; esac
+ if [ "$W6" != "$OLDDEV" ]; then
+  [ "${W6%%.*}" != "$PORT" ] || err '目标端口被独立 WAN6 使用'
+  if [ "$OLD" != "$PORT" ]; then case "$OLD" in lan[1-4]) [ "${W6%%.*}" != "$OLD" ] || err '原 WAN 端口被独立 WAN6 使用' ;; esac; fi
+ fi
+ if [ "$W6" = "$OLDDEV" ]; then u set "network.wan6.device=$DEVICE" || err '无法修改 WAN6 设备'; fi
+ # Logical firewall zone membership need not change when WAN.device changes.
+ # Refuse custom device matches instead of silently changing user policy.
+ WANZONE=''; LANZONE=''
+ for z in $(sections firewall zone); do
+  name=$(u -q get "firewall.$z.name")
+  [ "$name" = wan ] && WANZONE="$z"
+  [ "$name" = lan ] && LANZONE="$z"
+  for d in $(u -q get "firewall.$z.device"); do
+   case "$d" in lan[1-4]|lan[1-4].*|pon0|pon0.*|br-lan*) err '防火墙使用直接设备匹配，拒绝自动改变端口角色' ;; esac
   done
  done
- FORWARD=0
- for s in $(sections firewall forwarding); do
-  [ "$(u -q get "firewall.$s.src")" = lan ] && [ "$(u -q get "firewall.$s.dest")" = wan ] && FORWARD=1
- done
- if [ "$FORWARD" = 0 ]; then s=$(u add firewall forwarding); u set "firewall.$s.src=lan"; u set "firewall.$s.dest=wan"; fi
+ [ -n "$WANZONE" ] && [ -n "$LANZONE" ] || err '未找到标准 lan/wan 防火墙区域'
+ case " $(u -q get "firewall.$WANZONE.network") " in *' wan '*) ;; *) err 'WAN 未归属标准 wan 区域' ;; esac
+ case " $(u -q get "firewall.$LANZONE.network") " in *' lan '*) ;; *) err 'LAN 未归属标准 lan 区域' ;; esac
  u -q get firewall.@defaults[0] >/dev/null || err '缺少防火墙 defaults'
- u set firewall.@defaults[0].flow_offloading=1; u set "firewall.@defaults[0].flow_offloading_hw=$HW"
- u commit network; u commit firewall
- awk -v wed="$WED" '/^[ \t]*mt7915e([ \t]|$)/ {out="mt7915e";for(i=2;i<=NF;i++)if($i !~ /^wed_enable=/)out=out " " $i;print out " wed_enable=" (wed==1?"Y":"N");next} {print}' "$MOD" > "$WORK/module"
+ if [ -n "$HW" ]; then
+  [ "$HW" = 0 ] || u set firewall.@defaults[0].flow_offloading=1 || err '无法启用软件流卸载'
+  u set "firewall.@defaults[0].flow_offloading_hw=$HW" || err '无法修改硬件卸载配置'
+ fi
+ u commit network && u commit firewall || err '无法生成候选配置'
+ [ -n "$WED" ] || return 0
+ awk -v wed="$WED" '/^[ \t]*mt7915e([ \t]|$)/ {out="mt7915e";for(i=2;i<=NF;i++)if($i !~ /^wed_enable=/)out=out " " $i;print out " wed_enable=" (wed==1?"Y":"N");next} {print}' "$MOD" > "$WORK/module" || err '无法生成模块配置'
 }
 summary() {
  json_init; json_add_boolean ok 1; json_add_string old_device "$OLDDEV"; json_add_string new_device "$DEVICE"
- json_add_string network "$(u export network)"; json_add_string firewall "$(u export firewall)"
- json_add_string module "$(cat "$WORK/module")"; json_add_string note 'PON模式恢复上联角色，不清空拨号/认证/VLAN业务参数；WAN/WAN6、br-lan、bridge VLAN、防火墙一起应用。WED 保存后重启生效，120秒内必须确认。'
+ json_add_string token "$(plan_id)"
+ json_add_string proto "$(u -q get network.wan.proto)"
+ json_add_string wan6 "$(u -q get network.wan6.device)"
+ json_add_string lan_ports "$(for x in $(sections network device); do [ "$(u -q get "network.$x.name")" = br-lan ] && u -q get "network.$x.ports"; done)"
+ json_add_string wed "${WED:-保持原配置}"; json_add_string hw "${HW:-保持原配置}"
+ json_add_boolean reboot_required 1
+ json_add_string note '保存后手动重启路由器，启动后有5分钟确认；未确认将恢复旧配置并再次重启。保留拨号协议、认证、现有防火墙策略；预览不返回完整配置。'
  json_dump
 }
+# Backup and marker are persisted before modifying live configuration files.
+stage() {
+ local mp="$1" newnet="$2" newfw="$3" newmod="$4" id boot
+ module_valid "$mp" || err '模块配置路径不合法'
+ boot=$(boot_id); [ -n "$boot" ] || err '无法识别本次启动'
+ id=$(cat /proc/sys/kernel/random/uuid); [ -n "$id" ] || err '无法生成事务标识'
+ [ -x "$GUARD" ] && "$GUARD" enable && "$GUARD" enabled || err '跨重启回退服务未安装或无法启用，拒绝切换'
+ if [ ! -e "$BASE" ]; then
+  TEMPSTATE=$(mktemp -d /etc/wedppe-backup.XXXXXX) || err '无法创建首次备份'
+  cp -p /etc/config/network /etc/config/firewall "$TEMPSTATE/" && cp -p "$mp" "$TEMPSTATE/module" && printf '%s\n' "$mp" > "$TEMPSTATE/module_path" || err '首次备份失败'
+  mv "$TEMPSTATE" "$BASE" || err '无法发布首次备份'; TEMPSTATE=''; sync
+ fi
+ chmod 700 "$BASE" || err '无法保护备份目录'
+ [ -f "$BASE/network" ] && [ -f "$BASE/firewall" ] && [ -f "$BASE/module" ] && [ -f "$BASE/module_path" ] || err '首次备份不完整，请人工处理'
+ TEMPSTATE=$(mktemp -d /etc/wedppe-transaction.XXXXXX) || err '无法建立事务目录'
+ cp -p /etc/config/network /etc/config/firewall "$TEMPSTATE/" && cp -p "$mp" "$TEMPSTATE/module" &&
+ printf '%s\n' "$mp" > "$TEMPSTATE/module_path" && printf '%s\n' "$id" > "$TEMPSTATE/id" &&
+ printf '%s\n' "$boot" > "$TEMPSTATE/saved_boot" && printf 'preparing\n' > "$TEMPSTATE/phase" || err '本次备份失败'
+ mv "$TEMPSTATE" "$STATE" || err '无法发布事务备份'; TEMPSTATE=''; sync
+ if ! { copy_atomic "$newnet" /etc/config/network && copy_atomic "$newfw" /etc/config/firewall && copy_atomic "$newmod" "$mp" && set_state phase staged && sync; }; then
+  rollback_state || err '写入失败且自动恢复失败，保留备份，请人工处理'
+  err '写入失败，已恢复原配置'
+ fi
+ json_init; json_add_boolean ok 1; json_add_string id "$id"; json_add_boolean reboot_required 1; json_add_int timeout "$TIMEOUT"; json_add_string phase staged
+ json_add_string note '配置已保存，尚未重载网络。请手动重启；重启后在5分钟内确认。'; json_dump
+}
+read_id() { local data; data=$(cat); json_load "$data" || err 'JSON 无效'; json_get_var ID id; [ -n "$ID" ] && [ "$ID" = "$(read_state id)" ] || err '事务已变化，请刷新状态'; }
 case "$1" in
 info)
  json_init; json_add_boolean ok 1; json_add_string wan "$(uci -q get network.wan.device)"
+ json_add_string proto "$(uci -q get network.wan.proto)"
  json_add_string wed "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)"
- json_add_string module "$(cat "$(module_path)" 2>/dev/null)"
+ json_add_string wed_saved "$(sed -n 's/.*[[:space:]]wed_enable=\([^[:space:]]*\).*/\1/p' "$(module_path)" 2>/dev/null | head -1)"
  json_add_string hw "$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
- json_add_string default_wan "$(jsonfilter -i /etc/board.json -e '@.network.wan.device')"
- json_add_boolean baseline "$([ -f "$BASE/network" ] && echo 1 || echo 0)"
- json_add_boolean pending "$([ -f "$STATE/pending" ] && echo 1 || echo 0)"; json_dump ;;
+ json_add_string default_wan "$(jsonfilter -i /etc/board.json -e '@.network.wan.device' 2>/dev/null)"
+ # Read runtime state separately from saved configuration. No credentials returned.
+ wanstatus=$(ubus call network.interface.wan status 2>/dev/null)
+ json_add_string wan_up "$(printf '%s' "$wanstatus" | jsonfilter -e '@.up' 2>/dev/null)"
+ json_add_string runtime_wan "$(printf '%s' "$wanstatus" | jsonfilter -e '@.l3_device' 2>/dev/null)"
+ # Independent IPv4/IPv6 runtime observations; no network probes or credentials.
+ wan6status=$(ubus call network.interface.wan6 status 2>/dev/null)
+ json_add_string wan_pending "$(printf '%s' "$wanstatus" | jsonfilter -e '@.pending' 2>/dev/null)"
+ json_add_string wan_uptime "$(printf '%s' "$wanstatus" | jsonfilter -e '@.uptime' 2>/dev/null)"
+ json_add_string wan_ipv4 "$(printf '%s' "$wanstatus" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)"
+ json_add_string wan_ipv6 "$(printf '%s' "$wanstatus" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null)"
+ json_add_string wan6_up "$(printf '%s' "$wan6status" | jsonfilter -e '@.up' 2>/dev/null)"
+ json_add_string wan6_ipv6 "$(printf '%s' "$wan6status" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null)"
+ json_add_string runtime_wan6 "$(printf '%s' "$wan6status" | jsonfilter -e '@.l3_device' 2>/dev/null)"
+
+ json_add_object ports
+ for port in pon0 lan1 lan2 lan3 lan4; do
+  [ -d "/sys/class/net/$port" ] || continue
+  json_add_object "$port"
+  json_add_string carrier "$(cat "/sys/class/net/$port/carrier" 2>/dev/null)"
+  json_add_string speed "$(cat "/sys/class/net/$port/speed" 2>/dev/null)"
+  json_close_object
+ done
+ json_close_object
+ json_add_boolean baseline "$([ -f "$BASE/network" ] && [ -f "$BASE/module_path" ] && echo 1 || echo 0)"
+ json_add_boolean pending "$([ -e "$STATE" ] || [ -f "$LEGACY/pending" ] && echo 1 || echo 0)"
+ if [ -f "$LEGACY/pending" ] && [ ! -e "$STATE" ]; then json_add_string phase legacy; else json_add_string phase "$(phase)"; fi; json_add_string id "$(read_state id)"
+ remaining=0; if [ "$(phase)" = testing ] && [ "$(read_state test_boot)" = "$(boot_id)" ]; then remaining=$(( $(read_state deadline) - $(now_up) )); [ "$remaining" -ge 0 ] || remaining=0; fi
+ json_add_int remaining "$remaining"; json_dump ;;
 plan|apply)
- args=$(cat); json_load "$args" || err 'JSON 无效'; json_get_var PORT port; json_get_var VID vlan; json_get_var WED wed; json_get_var HW hw
- [ ! -f "$STATE/pending" ] || err '已有待确认切换，请先确认或回退'
- make_plan
+ args=$(cat); json_load "$args" || err 'JSON 无效'; json_get_var PORT port; json_get_var VID vlan; json_get_var WED wed; json_get_var HW hw; json_get_var TOKEN token
+ lock || err '另一笔配置操作正在执行'; require_idle; check_uci; make_plan
  if [ "$1" = plan ]; then summary; exit; fi
- u export network > "$WORK/network.out"; u export firewall > "$WORK/firewall.out"
- mkdir -p "$BASE" "$STATE"; chmod 700 "$BASE" "$STATE"
- for n in network firewall; do [ -f "$BASE/$n" ] || cp "/etc/config/$n" "$BASE/$n"; cp "/etc/config/$n" "$STATE/$n"; done
- [ -f "$BASE/module" ] || { cp "$MOD" "$BASE/module"; printf '%s' "$MOD" > "$BASE/module_path"; }
- cp "$MOD" "$STATE/module"; printf '%s' "$MOD" > "$STATE/module_path"
- touch "$STATE/pending"
- cp "$WORK/network.out" /etc/config/network; cp "$WORK/firewall.out" /etc/config/firewall; cat "$WORK/module" > "$MOD"
- setsid "$SELF" worker >/dev/null 2>&1 </dev/null &
- json_init;json_add_boolean ok 1;json_add_int timeout 120;json_add_string note '3秒后应用网络；请重新连接并确认。WED需重启。';json_dump ;;
+ [ -n "$TOKEN" ] && [ "$TOKEN" = "$(plan_id)" ] && current_matches || err '配置已变化，请重新预览'
+ stage "$MOD" "$WORK/network" "$WORK/firewall" "$WORK/module" ;;
 confirm)
- [ -f "$STATE/pending" ] || err '没有待确认事务'
- rm -f "$STATE/pending"; rm -rf "$STATE/network" "$STATE/firewall" "$STATE/module" "$STATE/module_path"
- printf '{"ok":true}' ;;
+ lock || err '另一笔配置操作正在执行'; read_id
+ [ "$(phase)" = testing ] && [ "$(read_state test_boot)" = "$(boot_id)" ] || err '请先重启并完成联网测试'
+ [ "$(now_up)" -lt "$(read_state deadline)" ] || err '确认超时，正在回退'
+ clear_state || err '无法清除事务'; printf '{"ok":true}' ;;
 restore)
- [ -f "$BASE/network" ] || err '尚无首次备份'
- [ ! -f "$STATE/pending" ] || err '请先回退当前事务'
- mkdir -p "$STATE";chmod 700 "$STATE"
- cp /etc/config/network /etc/config/firewall "$STATE/"
- MOD=$(module_path) || err '模块配置不存在';cp "$MOD" "$STATE/module";printf '%s' "$MOD" > "$STATE/module_path"
- cp "$BASE/network" /etc/config/network;cp "$BASE/firewall" /etc/config/firewall
- cat "$BASE/module" > "$(cat "$BASE/module_path")";touch "$STATE/pending"
- setsid "$SELF" worker >/dev/null 2>&1 </dev/null &
- printf '{"ok":true,"timeout":120}' ;;
+ lock || err '另一笔配置操作正在执行'; require_idle; check_uci
+ [ -f "$BASE/network" ] && [ -f "$BASE/firewall" ] && [ -f "$BASE/module" ] && [ -f "$BASE/module_path" ] || err '首次备份不完整'
+ MOD=$(module_path) || err '模块配置不存在'
+ [ "$MOD" = "$(cat "$BASE/module_path")" ] || err '模块路径已变化，拒绝恢复旧备份'
+ stage "$MOD" "$BASE/network" "$BASE/firewall" "$BASE/module" ;;
 rollback)
- [ -f "$STATE/pending" ] || err '没有待确认事务'
- cp "$STATE/network" /etc/config/network;cp "$STATE/firewall" /etc/config/firewall
- cat "$STATE/module" > "$(cat "$STATE/module_path")";rm -f "$STATE/pending"
- rm -rf "$STATE/network" "$STATE/firewall" "$STATE/module" "$STATE/module_path"
- setsid "$SELF" reload >/dev/null 2>&1 </dev/null &
- printf '{"ok":true}' ;;
-reload) sleep 2; /etc/init.d/network reload; /etc/init.d/firewall restart ;;
-worker)
+ lock || err '另一笔配置操作正在执行'; read_id
+ rollback_state || err '回退失败，备份已保留，请人工介入'
+ printf '{"ok":true,"reboot_required":true}' ;;
+boot_guard)
+ lock || exit 1
+ [ -d "$STATE" ] || exit 0
+ current=$(boot_id); [ -n "$current" ] || exit 1
+ case "$(phase)" in
+ preparing) rollback_state || exit 1 ;;
+ staged)
+  [ "$current" != "$(read_state saved_boot)" ] || exit 0
+  set_state test_boot "$current" && set_state deadline "$(( $(now_up) + TIMEOUT ))" && set_state phase testing && sync || exit 1
+  setsid "$SELF" timeout "$(read_state id)" "$current" </dev/null >/dev/null 2>&1 & ;;
+ testing)
+  # A second reboot without confirmation must not reset the deadline.
+  if [ "$current" != "$(read_state test_boot)" ]; then rollback_state || exit 1
+  else setsid "$SELF" timeout "$(read_state id)" "$current" </dev/null >/dev/null 2>&1 &
+  fi ;;
+ rollback_reboot)
+  if [ "$current" != "$(read_state rollback_boot)" ]; then clear_state || exit 1
+  else setsid "$SELF" reboot_pending "$(read_state id)" </dev/null >/dev/null 2>&1 &
+  fi ;;
+ *) exit 1 ;;
+ esac ;;
+timeout)
+ [ "$2" = "$(read_state id)" ] && [ "$3" = "$(boot_id)" ] && [ "$(phase)" = testing ] || exit 0
+ deadline=$(read_state deadline); case "$deadline" in ''|*[!0-9]*) exit 1 ;; esac
+ delay=$(( deadline - $(now_up) )); [ "$delay" -le 0 ] || sleep "$delay"
+ tries=0; until lock; do tries=$((tries+1)); [ "$tries" -lt 30 ] || exit 1; sleep 1; done
+ [ "$2" = "$(read_state id)" ] && [ "$3" = "$(read_state test_boot)" ] && [ "$(phase)" = testing ] || exit 0
+ [ "$(now_up)" -ge "$deadline" ] || exit 0
+ rollback_state || exit 1 ;;
+reboot_pending)
  sleep 3
- /etc/init.d/network reload; /etc/init.d/firewall restart
- sleep 117
- if [ -f "$STATE/pending" ]; then "$SELF" rollback >/dev/null; fi ;;
+ tries=0; until lock; do tries=$((tries+1)); [ "$tries" -lt 30 ] || exit 1; sleep 1; done
+ [ "$2" = "$(read_state id)" ] && [ "$(phase)" = rollback_reboot ] && [ "$(boot_id)" = "$(read_state rollback_boot)" ] || exit 0
+ sync; /sbin/reboot ;;
 *) err '未知操作' ;;
 esac

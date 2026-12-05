@@ -92,30 +92,56 @@ cpu_json() {
 		/^cpu[0-9]+[ \t]/ {
 			total = 0
 			for (i = 2; i <= 9; i++) total += $i
-			printf "%s{\"idle\":%d,\"total\":%d}", (c++ ? "," : ""), $5 + $6, total
+			printf "%s{\"idle\":%.0f,\"total\":%.0f}", (c++ ? "," : ""), $5 + $6, total
 		}
 	' /proc/stat 2>/dev/null
 }
 
-# sum of the per-cpu columns of the first /proc/interrupts line matching $1
-irq_of() {
-	awk -v pat="$1" '
-		BEGIN { found = 0 }
-		{
-			if (found) next
-			if (pat != "" && $0 !~ pat) next
-			if ($0 !~ /^[ \t]*[0-9]+:/) next
-			s = 0
-			for (i = 2; i <= 5; i++) s += $i
-			printf "%d", s
-			found = 1
-		}
-		END { if (!found) printf "0" }
-	' /proc/interrupts 2>/dev/null
+# Sum all matching numeric IRQ lines across all CPUs, not only the first.
+# Null means no matching line; an observed zero remains zero.
+irq_json() {
+ awk '
+  NR==1 { for(i=1;i<=NF;i++) if($i ~ /^CPU[0-9]+$/) cpus++; next }
+  /^[ \t]*[0-9]+:/ && cpus>0 {
+   n=0; valid=1
+   for(i=2;i<=cpus+1;i++) { if($i !~ /^[0-9]+$/) { valid=0; break } n+=$i }
+   if(!valid) next
+   sum["total"]+=n; seen["total"]=1
+   if($0 ~ /(^|[^[:alnum:]_])wed[0-9]*([^[:alnum:]_]|$)/) { sum["wed"]+=n; seen["wed"]=1 }
+   if($0 ~ /mt7915e/) { sum["mt7915e"]+=n; seen["mt7915e"]=1 }
+   if($0 ~ /airoha_eth/) { sum["eth"]+=n; seen["eth"]=1 }
+  }
+  END { split("wed mt7915e eth total",keys," "); printf "{"; for(i=1;i<=4;i++) { k=keys[i]; printf "%s\"%s\":",(i>1?",":""),k; if(seen[k]) printf "%.0f",sum[k]; else printf "null" } printf "}" }
+ ' /proc/interrupts 2>/dev/null
+}
+
+read_number() {
+ local v
+ v=$(cat "$1" 2>/dev/null) || { printf null; return; }
+ case "$v" in ''|*[!0-9]*) printf null ;; *) printf '%s' "$v" ;; esac
+}
+
+# Read-only system health. A driver binding is not evidence of RX offload.
+health_json() {
+ local f bound=0 driver=/sys/bus/platform/drivers/airoha-npu temp=null typ z
+ for f in "$driver"/*.npu; do [ -L "$f" ] && bound=1; done
+ [ -d "$driver" ] || bound=null
+ typ=''
+ for z in /sys/class/thermal/thermal_zone*/type; do
+  [ -r "$z" ] || continue
+  typ=$(cat "$z" 2>/dev/null)
+  case "$typ" in *cpu*|*CPU*|*soc*|*SoC*|*core*) temp=$(read_number "${z%/type}/temp"); [ "$temp" = null ] || break ;; esac
+ done
+ if [ "$temp" = null ]; then typ=''; fi
+ printf '{"npu_bound":%s,"npu_clock_hz":%s,"temp_millic":%s,"temp_source":"%s",' "$bound" "$(read_number "$DBG/clk/npu/clk_rate")" "$temp" "$(printf '%s' "$typ" | json_escape)"
+ awk '
+  /^MemTotal:/ { t=$2 } /^MemAvailable:/ { a=$2; have=1 }
+  END { printf "\"mem_total_kib\":%s,\"mem_available_kib\":%s}",(t>0?t:"null"),(have?a:"null") }
+ ' /proc/meminfo 2>/dev/null
 }
 
 count_of() {
-	[ -r "$1" ] || { printf '0'; return; }
+	[ -r "$1" ] || { printf 'null'; return; }
 	awk -v pat="$2" '$0 ~ pat { n++ } END { printf "%d", n + 0 }' "$1" 2>/dev/null
 }
 
@@ -123,12 +149,15 @@ count_of() {
 stat_json() {
 	first=1
 	printf '{'
-	for dev in eth0 lan1 lan2 lan3 lan4 wan br-lan phy0-ap0 phy1-ap0; do
+	for netpath in /sys/class/net/*; do
+		dev=${netpath##*/}
+		[ "$#" -eq 0 ] || [ "$dev" = "$1" ] || continue
+		case "$dev" in ''|*[!a-zA-Z0-9_.:-]*) continue ;; esac
 		[ -r "/sys/class/net/$dev/statistics/rx_bytes" ] || continue
 		rx=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null)
 		tx=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null)
 		[ "$first" = 1 ] && sep='' || sep=','
-		printf '%s"%s":{"rx":%s,"tx":%s}' "$sep" "$dev" "${rx:-0}" "${tx:-0}"
+		printf '%s"%s":{"rx":%s,"tx":%s}' "$sep" "$dev" "${rx:-null}" "${tx:-null}"
 		first=0
 	done
 	printf '}'
@@ -161,9 +190,133 @@ json_escape() {
 	sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r\n'
 }
 
+# Each phy can expose the same device-wide status. Keep sources separate;
+# do not sum counters across phy files (dual-band aliases may duplicate them).
+npu_rx_json() {
+	local f phy chunk first=1
+	printf '{'
+	for f in "$DBG"/ieee80211/phy*/mt76/npu_rx; do
+		[ -r "$f" ] || continue
+		phy=${f%/mt76/npu_rx}; phy=${phy##*/}
+		case "$phy" in phy*[!0-9]*) continue ;; esac
+		chunk=$(awk '
+			function emit(k,v) { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), k,v }
+			/^inactive$/ { emit("state","inactive"); next }
+			/^(model|port|started|direct|ppe_learn): [0-9]+$/ {
+				k=$1; sub(/:$/, "", k); emit(k,$2); next
+			}
+			/^band[0-9]+: / {
+				band=$1; sub(/:$/, "", band)
+				for(i=2;i<=NF;i++) {
+					split($i,a,"=")
+					if(a[1] ~ /^(channel|irq|interrupts|descriptors|packets|napi_polls|budget_full|max_batch|invalid_desc|alloc_fail|short_frame|reassembled|host_ring_head|producer|consumer|size)$/ && a[2] ~ /^-?[0-9]+$/)
+						emit(band "_" a[1],a[2])
+				}
+			}
+		' "$f" 2>/dev/null) || continue
+		[ "$first" = 1 ] || printf ','
+		printf '"%s":{%s}' "$phy" "$chunk"
+		first=0
+	done
+	printf '}'
+}
+
+
+# Read only on demand. DT firmware-name describes the requested image,
+# not the running image. fw_version/num_cores are optional cached sysfs ABI.
+diagnostic_json() {
+ local dt=/sys/firmware/devicetree/base dev node name f first=1 fw cores
+ [ -d "$dt" ] || dt=/proc/device-tree
+ printf '{"schema":1,"devices":['
+ for dev in /sys/bus/platform/drivers/airoha-npu/*; do
+  [ -L "$dev" ] && [ -d "$dev/of_node" ] || continue
+  name=${dev##*/}; case "$name" in *[!a-zA-Z0-9_.:-]*) continue ;; esac
+  [ "$first" = 1 ] || printf ','; first=0
+  fw=$(cat "$dev/fw_version" 2>/dev/null) || fw=''
+  cores=$(read_number "$dev/num_cores")
+  printf '{"device":"%s","fw_version":' "$name"
+  case "$fw" in ''|*[!0-9.]*) printf null ;; *) printf '"%s"' "$fw" ;; esac
+  printf ',"num_cores":%s,"requested_firmware":[' "$cores"
+  tr '\000' '\n' < "$dev/of_node/firmware-name" 2>/dev/null | awk '
+   /^[a-zA-Z0-9_./-]+$/ { printf "%s\"%s\"",(n++?",":""),$0 }'
+  printf ']}'
+ done
+ printf '],"reserved_memory":['
+ if [ "$1" = identity ]; then
+  printf '],"source":"cached-sysfs-and-device-tree-firmware-name"}'
+  return
+ fi
+ # Decode big-endian DT cells, not the host CPU byte order. Only static
+ # NPU/QDMA reg tuples with 1 or 2 address/size cells are supported.
+ local ac sc bytes
+ ac=$(od -An -v -tu1 "$dt/reserved-memory/#address-cells" 2>/dev/null | awk 'NF==4 && $1==0 && $2==0 && $3==0 {print $4}')
+ sc=$(od -An -v -tu1 "$dt/reserved-memory/#size-cells" 2>/dev/null | awk 'NF==4 && $1==0 && $2==0 && $3==0 {print $4}')
+ first=1
+ case "$ac:$sc" in 1:1|1:2|2:1|2:2)
+ for node in "$dt"/reserved-memory/npu-* "$dt"/reserved-memory/qdma*-buf@*; do
+  [ -r "$node/reg" ] || continue
+  name=${node##*/}; case "$name" in *[!a-zA-Z0-9_@.-]*) continue ;; esac
+  bytes=$(od -An -v -tu1 "$node/reg" 2>/dev/null | awk -v ac="$ac" -v sc="$sc" '
+   {for(i=1;i<=NF;i++) b[++n]=$i}
+   END {w=(ac+sc)*4; if(!n || n%w) exit 1; total=0;
+    for(j=1;j<=n;j+=w){v=0;for(i=j+ac*4;i<j+w;i++)v=v*256+b[i];total+=v}
+    if(total>0 && total<=9007199254740991)printf "%.0f",total;else exit 1}') || continue
+  [ -n "$bytes" ] || continue
+  [ "$first" = 1 ] || printf ','; first=0
+  printf '{"region":"%s","bytes":%s}' "$name" "$bytes"
+ done ;; esac
+ printf '],"source":"live-device-tree-and-cached-sysfs"}'
+}
+
 # --------------------------------------------------------------------------
 # methods
 # --------------------------------------------------------------------------
+
+
+# Cheap, explicit scopes. Empty scope retains the old full status ABI.
+core_params_json() {
+ local k v sep=''
+ printf '{'
+ for k in wed_enable npu_enable; do
+  v=$(cat "/sys/module/mt7915e/parameters/$k" 2>/dev/null) || continue
+  case "$v" in Y|N|y|n|0|1) printf '%s"%s":"%s"' "$sep" "$k" "$v"; sep=',' ;; esac
+ done
+ printf '}'
+}
+core_json() {
+ local wed=false ppe=false dev d
+ for d in "$DBG"/wed[0-9]*; do [ -d "$d" ] && wed=true; done
+ [ -d "$PPE" ] && ppe=true
+ dev=$(uci -q get network.wan.device 2>/dev/null) || dev=''
+ case "$dev" in *[!a-zA-Z0-9_.:-]*) dev='' ;; esac
+ printf '{"schema":3,"scope":"core","time":%s,' "$(date +%s)"
+ printf '"uptime":%s,' "$(awk '{printf "%.0f",$1}' /proc/uptime)"
+ printf '"model":"%s","kernel":"%s",' "$(model_name | json_escape)" "$(uname -r | json_escape)"
+ printf '"caps":{"wed":%s,"ppe":%s},' "$wed" "$ppe"
+ printf '"cpu":[%s],"mt7915e":%s,"npu_rx":%s,' "$(cpu_json)" "$(core_params_json)" "$(npu_rx_json)"
+ printf '"ppe":{"bind":%s,"config":{%s}},' "$(count_of "$PPE/bind" 'BND')" "$(cfg_json "$PPE/config")"
+ printf '"sample_dev":"%s","net":%s}' "$dev" "$(stat_json "$dev")"
+}
+wed_detail_json() {
+ local d sep=''
+ printf '{"schema":3,"wed":{'
+ for d in "$DBG"/wed[0-9]*; do
+  [ -d "$d" ] || continue
+  printf '%s"%s":{%s}' "$sep" "${d##*/}" "$(kv_json "$d/txinfo")"; sep=','
+ done
+ printf '}}'
+}
+ppe_config_json() {
+ printf '{"schema":3,"ppe":{"config":{%s},"rate":{%s}}}' "$(cfg_json "$PPE/config")" "$(rate_json "$PPE/bind_rate")"
+}
+ppe_detail_json() {
+ printf '{"schema":3,"ppe":{"bind":%s,"unbind":%s,"config":{%s},"rate":{%s}}}' \
+  "$(count_of "$PPE/bind" 'BND')" "$(count_of "$PPE/entries" 'UNB')" "$(cfg_json "$PPE/config")" "$(rate_json "$PPE/bind_rate")"
+}
+rx_detail_json() {
+ printf '{"schema":3,"uptime":%s,"npu_rx":%s,"mt7915e":%s}' \
+  "$(awk '{printf "%.0f",$1}' /proc/uptime)" "$(npu_rx_json)" "$(core_params_json)"
+}
 
 do_status() {
 	wed=0
@@ -186,9 +339,10 @@ do_status() {
 		"$( [ "$ppe" = 1 ] && echo true || echo false )" \
 		"$( [ "$mt" = 1 ] && echo true || echo false )"
 	printf '"cpu":[%s],' "$(cpu_json)"
-	printf '"irq":{"wed":%s,"mt7915e":%s,"eth":%s,"total":%s},' \
-		"$(irq_of 'wed')" "$(irq_of 'mt7915e')" "$(irq_of 'airoha_eth')" "$(irq_of '')"
+	printf '"irq":%s,' "$(irq_json)"
+	printf '"health":%s,' "$(health_json)"
 	printf '"mt7915e":%s,' "$(param_json mt7915e)"
+	printf '"npu_rx":%s,' "$(npu_rx_json)"
 
 	first=1
 	printf '"wed":{'
@@ -233,7 +387,7 @@ do_entries() {
 				if (kind == "entries" && type == "BND") next
 				proto = $3; flow = $4
 				orig = ""; new = ""; eth = ""; ib1 = ""; ib2 = ""
-				pk = 0; by = 0
+				pk = "null"; by = "null"
 				for (i = 5; i <= NF; i++) {
 					p = index($i, "=")
 					if (!p) continue
@@ -244,10 +398,10 @@ do_entries() {
 					else if (k == "eth") eth = v
 					else if (k == "ib1") ib1 = v
 					else if (k == "ib2") ib2 = v
-					else if (k == "packets") pk = v + 0
-					else if (k == "bytes") by = v + 0
+					else if (k == "packets" && v ~ /^(0|[1-9][0-9]*)$/) pk = v
+					else if (k == "bytes" && v ~ /^(0|[1-9][0-9]*)$/) by = v
 				}
-				printf "%s{\"src\":\"%s\",\"type\":\"%s\",\"proto\":\"%s\",\"flow\":\"%s\",\"orig\":\"%s\",\"new\":\"%s\",\"mac\":\"%s\",\"ib1\":\"%s\",\"ib2\":\"%s\",\"packets\":%d,\"bytes\":%d}", \
+				printf "%s{\"src\":\"%s\",\"type\":\"%s\",\"proto\":\"%s\",\"flow\":\"%s\",\"orig\":\"%s\",\"new\":\"%s\",\"mac\":\"%s\",\"ib1\":\"%s\",\"ib2\":\"%s\",\"packets\":%s,\"bytes\":%s}", \
 					(first++ ? "," : ""), kind, type, proto, flow, orig, new, eth, ib1, ib2, pk, by
 				n++
 			}
@@ -293,48 +447,12 @@ module_file() {
 	return 1
 }
 
-save_settings() {
-	. /usr/share/libubox/jshn.sh
-	args=$(cat)
-	json_load "$args" || { printf '{"ok":false,"error":"Invalid request"}'; return; }
-	json_get_var wed wed
-	json_get_var wan wan
-	json_get_var hw hw
-	case "$wed:$hw" in [01]:[01]) ;; *) printf '{"ok":false,"error":"Invalid switch value"}'; return ;; esac
-	case "$wan" in ''|*[!a-zA-Z0-9_.-]*) printf '{"ok":false,"error":"Invalid WAN device"}'; return ;; esac
-	case "$wan" in eth*|lan*|wan*|pon*|nas*) ;; *) printf '{"ok":false,"error":"Not a data interface"}'; return ;; esac
-	[ -d "/sys/class/net/$wan" ] && [ ! -e "/sys/class/net/$wan/master" ] || {
-		printf '{"ok":false,"error":"WAN device is absent or belongs to a bridge"}'; return;
-	}
-	uci -q get network.wan >/dev/null || { printf '{"ok":false,"error":"No network.wan interface"}'; return; }
-	f=$(module_file) || { printf '{"ok":false,"error":"No editable mt7915e module entry"}'; return; }
-	tmp=$(mktemp /tmp/wedppe-module.XXXXXX) || return 1
-	awk -v wed="$wed" '
-		/^[ \t]*mt7915e([ \t]|$)/ {
-			out="mt7915e"
-			for(i=2;i<=NF;i++) if($i !~ /^wed_enable=/) out=out " " $i
-			print out " wed_enable=" (wed == 1 ? "Y" : "N"); next
-		} {print}
-	' "$f" > "$tmp"
-	cat "$tmp" > "$f"
-	rm -f "$tmp"
-	uci -q set wedppe.main=monitor
-	uci -q set "wedppe.main.wed=$wed"
-	uci -q set "network.wan.device=$wan"
-	uci -q set firewall.@defaults[0].flow_offloading=1
-	uci -q set "firewall.@defaults[0].flow_offloading_hw=$hw"
-	if uci commit wedppe && uci commit network && uci commit firewall; then
-		printf '{"ok":true,"reboot_required":true}'
-	else
-		printf '{"ok":false,"error":"Unable to commit configuration"}'
-	fi
-}
 
 case "$1" in
 list)
 	# rpcd exec protocol: list methods and argument types; rpcd invokes the
 	# selected method as "call <method>" and passes its JSON params on stdin.
-	printf '{"status":{},"entries":{"limit":32},"settings":{},"save":{"wed":"","wan":"","hw":""},"router_info":{},"router_plan":{"port":"","vlan":"","wed":"","hw":""},"router_apply":{"port":"","vlan":"","wed":"","hw":""},"router_confirm":{},"router_rollback":{},"router_restore":{}}'
+	printf '{"status":{"scope":""},"entries":{"limit":32},"settings":{},"save":{"wed":"","wan":"","hw":""},"router_info":{},"router_plan":{"port":"","vlan":"","wed":"","hw":""},"router_apply":{"port":"","vlan":"","wed":"","hw":"","token":""},"router_confirm":{"id":""},"router_rollback":{"id":""},"router_restore":{}}'
 	;;
 call)
 	method="$2"
@@ -343,9 +461,22 @@ call)
   exec /usr/libexec/wedppe-router "${method#router_}" ;;
 
 	settings) settings_json ;;
-	save) save_settings ;;
+	save) printf '{"ok":false,"error":"Use reboot-aware router_plan and router_apply"}' ;;
 	status)
-		do_status
+		args=$(cat)
+		case "$(printf '%s' "$args" | jsonfilter -e '@.scope' 2>/dev/null)" in
+		 diagnostics) diagnostic_json ;;
+		 identity) diagnostic_json identity ;;
+		 core) core_json ;;
+		 wed) wed_detail_json ;;
+		 modules) printf '{"schema":3,"mt7915e":%s}' "$(param_json mt7915e)" ;;
+		 config) ppe_config_json ;;
+		 ppe) ppe_detail_json ;;
+		 rx) rx_detail_json ;;
+		 irq) printf '{"schema":3,"irq":%s,"uptime":%s}' "$(irq_json)" "$(awk '{printf "%.0f",$1}' /proc/uptime)" ;;
+		 '') do_status ;;
+		 *) printf '{"error":"unknown status scope"}' ;;
+		esac
 		;;
 	entries)
 		read -r args 2>/dev/null || true

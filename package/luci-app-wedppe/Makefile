@@ -9,6 +9,8 @@ LUCI_TITLE:=WED / PPE hardware offload monitor
 LUCI_DESCRIPTION:=Real-time view of WED TX rings, PPE flow bindings, offload registers and per-port counters.
 LUCI_DEPENDS:=+luci-base
 LUCI_PKGARCH:=all
+PKG_VERSION:=3.0.0
+PKG_RELEASE:=1
 
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=PonWrt
@@ -20,7 +22,7 @@ PKG_MAINTAINER:=PonWrt
 define Package/luci-app-wedppe/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || {
-	chmod 755 /usr/libexec/rpcd/wedppe /usr/libexec/wedppe-router 2>/dev/null
+	chmod 755 /usr/libexec/rpcd/wedppe /usr/libexec/wedppe-router /etc/init.d/wedppe-wan 2>/dev/null
 	/etc/init.d/rpcd restart >/dev/null 2>&1
 }
 exit 0

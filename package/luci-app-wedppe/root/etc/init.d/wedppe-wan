@@ -1,0 +1,5 @@
+#!/bin/sh /etc/rc.common
+# One-shot persistent WAN transaction recovery after network boot.
+START=95
+boot() { /usr/libexec/wedppe-router boot_guard; }
+start() { /usr/libexec/wedppe-router boot_guard; }
