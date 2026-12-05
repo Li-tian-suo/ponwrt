@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include "an7581-fiberhome-hg5585f-ct-common.dtsi"
+
+/ {
+	model = "FiberHome HG5585F CT";
+	compatible = "fiberhome,hg5585f-ct", "airoha,an7581", "airoha,en7581";
+};
+
+&npu {
+	airoha,npu-clanker-kite;
+	firmware-name = "airoha/an7581_mt7916_clanker_rv32.bin",
+			"airoha/an7581_mt7916_clanker_data.bin";
+};

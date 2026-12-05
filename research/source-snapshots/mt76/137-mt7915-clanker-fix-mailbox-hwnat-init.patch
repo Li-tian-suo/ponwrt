@@ -1,0 +1,12 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -580,7 +580,8 @@
+ 	mutex_unlock(&mt7915_npu_lock);
+ 	if (err)
+ 		goto cleanup;
+-	if (!is_98k) {
++	/* Clanker Kite assigns command 30 to ARHT chip information, not HWNAT. */
++	if (!is_98k && !is_mt7916(&dev->mt76)) {
+ 		err = mt7915_npu_send(dev, __ffs(priv->band_mask),
+ 				      WLAN_FUNC_SET_WAIT_HWNAT_INIT, 1, GFP_KERNEL);
+ 		if (err)
