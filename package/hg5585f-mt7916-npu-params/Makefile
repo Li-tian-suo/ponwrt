@@ -35,4 +35,11 @@ printf '%s\n' 'mt7915e wed_enable=Y npu_enable=1' \
 exit 0
 endef
 
+define Build/Compile
+endef
+
+define Package/hg5585f-mt7916-npu-params/install
+	$(INSTALL_DIR) $(1)/etc/modules.d
+endef
+
 $(eval $(call BuildPackage,hg5585f-mt7916-npu-params))
