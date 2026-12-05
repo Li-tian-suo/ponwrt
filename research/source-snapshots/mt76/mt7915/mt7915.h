@@ -24,6 +24,7 @@
 #define MT7915_TX_FWDL_RING_SIZE	128
 
 #define MT7915_RX_RING_SIZE		1536
+#define MT7915_NPU_RX_RING_SIZE		768
 #define MT7915_RX_MCU_RING_SIZE		512
 
 #define MT7915_FIRMWARE_WA		"mediatek/mt7915_wa.bin"
@@ -480,6 +481,7 @@ bool mt7915_eeprom_has_background_radar(struct mt7915_dev *dev);
 int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2);
 void mt7915_dma_prefetch(struct mt7915_dev *dev);
 void mt7915_dma_cleanup(struct mt7915_dev *dev);
+void mt7915_dma_stop(struct mt7915_dev *dev);
 int mt7915_dma_reset(struct mt7915_dev *dev, bool force);
 int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset);
 int mt7915_txbf_init(struct mt7915_dev *dev);
@@ -593,6 +595,8 @@ int mt7915_npu_stop(struct mt7915_dev *dev);
 void mt7915_npu_cleanup(struct mt7915_dev *dev);
 int mt7915_npu_ba(struct mt7915_dev *dev, unsigned int band, u16 wcid,
 		  u8 tid, u16 ssn, u16 size);
+int mt7915_npu_bar(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+		   u8 tid, u16 ssn);
 int mt7915_npu_sta_clear(struct mt7915_dev *dev, unsigned int band, u16 wcid);
 void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info);
 void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir);
@@ -630,6 +634,12 @@ static inline void mt7915_npu_cleanup(struct mt7915_dev *dev)
 
 static inline int mt7915_npu_ba(struct mt7915_dev *dev, unsigned int band,
 			      u16 wcid, u8 tid, u16 ssn, u16 size)
+{
+	return 0;
+}
+
+static inline int mt7915_npu_bar(struct mt7915_dev *dev, unsigned int band,
+				 u16 wcid, u8 tid, u16 ssn)
 {
 	return 0;
 }

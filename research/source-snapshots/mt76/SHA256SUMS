@@ -1,0 +1,27 @@
+source_tar=/root/ponwrt-v2.1-stage1/dl/mt76-2026.11.26~21c0868e.tar.zst
+upstream=21c0868e12ee8a40705c83cae12d189aafad6a18
+patches=/root/ponwrt-v2.1-stage1/package/kernel/mt76/patches
+export_method=upstream archive plus complete package patch set; active full-image build removed the transient package build directory
+e311bdf32d01b74f183acf4edeb306d7fac94e36eb2dd5cb416c65b70e16d163  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/131-mt76-npu-pcie-base.patch
+dcd572899984a278b10e51a81e5517e3a6477d14f6590469e4a21b88b7605a6e  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/132-mt76-mt7915-npu-enable-param.patch
+89e29c8098d3ef79ca9c554ea8bb836b4614dafd56935bf457ac46bb32ac8c20  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/133-mt76-mt7915-fix-npu-rx-init-order-and-hif1-ofs.patch
+16917620d494397f2a9c40c4412fee099ab887c206581b18b0df3bd204524176  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/134-mt76-mt7915-adapt-npu-rx-for-airoha-98k.patch
+cd590d10f8fdfe173ef6ae3f315ca1340f9bbc95e5118f9e329aa5b02523a275  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/135-mt76-mt7915-hif2-wed-tx-only.patch
+b16058103026b3064c00fec03092d1c1dd7aebfb1bd93a81f1b07bb687ee6238  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/136-mt76-mt7915-rx-ring-contract.patch
+cc42c2f2bfa13642f4606368cb1e298a9f664e3ff40de03c3e1890a069debaa5  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/137-mt7915-clanker-fix-mailbox-hwnat-init.patch
+f9bf129d282ecb314b642df81abad20d40007b323b8ada7582c60ebb298e6cde  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/138-mt7915-clanker-fix-driver-model.patch
+cb9fbb85afd994f8a0142dec3e57cf949b1367963d2049b8064dee5c38b07414  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/140-mt7915-stop-wed-before-full-reset.patch
+d81d29231a08acf8c69cebd4f8069fa8448769d2661205a50dca5e7a33d342c7  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/Makefile
+6b75ec33f87fd47168c57df286b4073511ae2e0b651b2e2c6fc79db3201c7d12  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt76/dma.c
+47c5009262519cbc7c311eec5e16e390be5c41d6176ccafd2aec214002eee206  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt76/dma.h
+1a7e936fe086027c717a3782b4494f60f5c87c81653c8ee96719b80a20217115  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt76/mt76.h
+55484ceee23f486e7b694f53aaa4706979d3aad75cc790e154212d7c5fc351b0  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt76/npu.c
+7499f1497fe8109d87b2fc5d81d24f22fa3d870b4ea57d036edf0cd17cbe857f  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/dma.c
+32c40c835ba9afc61547d7632f17f05cdc94bd2b00d95aa7e5f976e0003d9964  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/init.c
+c8b5b1cf917684f07dd30488e1ee0c17d7b1e641222d9d75f13f4e9df469db1c  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/mac.c
+840b5ffffe9574241e04216d53de6fb44e324b8dd65abd9993b66085abe29503  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/main.c
+85fe6863c3f33f192e7be615302250c8574151946b431e658db178db731f5e39  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/mcu.c
+01d22bdf78a80080a3fd4ddb592bc1dd4fd3e8dee8248b8395acf091286da06f  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/mmio.c
+35363ab29549a6cec58605766e073189166a8aec9ceaadf48161f2c920a3b959  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/mt7915.h
+33c32fe8c2a520b565b009581a7d27558d6a84c49a381b94d8b07f92d96842e2  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/npu.c
+eb9b071b35e1dc19c45473ac66a7714e132b69319141537bf7bba42e107f6401  /root/ponwrt-hg5585f-clanker-dev/research/source-snapshots/mt76/mt7915/pci.c

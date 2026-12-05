@@ -150,6 +150,10 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
 		}
 
 		irq = pdev->irq;
+	} else if (is_mt7916(mdev) &&
+		   !mtk_wed_get_rx_capa(&mdev->mmio.wed)) {
+		/* TX-only WED does not replace the second PCIe RX path. */
+		hif2 = mt7915_pci_init_hif2(pdev);
 	}
 
 	ret = devm_request_irq(mdev->dev, irq, mt7915_irq_handler,

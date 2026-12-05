@@ -252,6 +252,16 @@ static void mt7915_dma_disable(struct mt7915_dev *dev, bool rst)
 	}
 }
 
+void mt7915_dma_stop(struct mt7915_dev *dev)
+{
+	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+
+	if (mtk_wed_device_active(wed))
+		mtk_wed_device_stop(wed);
+
+	mt7915_dma_disable(dev, false);
+}
+
 int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
 {
 	struct mt76_dev *mdev = &dev->mt76;
@@ -259,9 +269,11 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
 	u32 irq_mask;
 	int err;
 
-	err = mt7915_npu_start(dev);
-	if (err)
-		return err;
+	if (test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
+		err = mt7915_npu_start(dev);
+		if (err)
+			return err;
+	}
 
 	if (dev->hif2)
 		hif1_ofs = MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0);
@@ -455,15 +467,21 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 	mt7915_dma_disable(dev, true);
 
 	ret = mt7915_npu_init(dev);
-	if (ret)
+	if (ret == -EOPNOTSUPP) {
+		/* NPU RX offload is optional: keep WED/probe working. */
+		dev_info(mdev->dev,
+			 "NPU WLAN offload not supported, continuing without it\n");
+	} else if (ret) {
 		return ret;
+	}
 
 	if (mtk_wed_device_active(&mdev->mmio.wed)) {
 		if (!is_mt798x(mdev)) {
 			u8 wed_control_rx1 = is_mt7915(mdev) ? 1 : 2;
 
 			mt76_set(dev, MT_WFDMA_HOST_CONFIG,
-				 MT_WFDMA_HOST_CONFIG_WED);
+				 MT_WFDMA_HOST_CONFIG_WED |
+				 (dev->hif2 ? MT_WFDMA_HOST_CONFIG_PDMA_BAND : 0));
 			mt76_wr(dev, MT_WFDMA_WED_RING_CONTROL,
 				FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX0, 18) |
 				FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX1, 19) |
@@ -603,6 +621,7 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 			ret = mt7915_npu_rx_ring(dev, MT_RXQ_BAND1,
 						MT7915_RX_RING_SIZE,
 						MT_RXQ_RING_BASE(MT_RXQ_BAND1) +
+						hif1_ofs +
 						MT_RXQ_ID(MT_RXQ_BAND1) * 0x10);
 		else
 			ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_BAND1],
@@ -642,8 +661,19 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 
 	if (mt7915_npu_active(dev)) {
 		err = mt7915_npu_stop(dev);
-		return err ? err : -EOPNOTSUPP;
+		if (err)
+			return err;
+		if (force)
+			mt7915_dma_stop(dev);
+		return -EOPNOTSUPP;
 	}
+
+	/* A partial reset is driven by the MCU handshake. A full reset must
+	 * first stop WED/WFDMA so no DMA master remains active during WFSYS
+	 * reset and queue teardown.
+	 */
+	if (force)
+		mt7915_dma_stop(dev);
 
 	/* clean up hw queues */
 	for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++) {
