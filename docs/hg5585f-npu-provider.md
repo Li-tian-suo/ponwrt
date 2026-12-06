@@ -105,7 +105,13 @@ original path.
 
 The upstream host adapter caches both descriptor ring bases on initialization.
 Do not assume an init-done or stop reply drains DMA or permits releasing the
-published buffers. Reload/recovery still requires a dedicated lifecycle audit.
+published buffers. Kite now preflights both RX queues before publishing either descriptor base,
+checks the ring extent against the firmware's 30-bit address alias boundary,
+and retains allocations even on partial publication errors. Stop requests
+force-to-CPU as a best effort, not as a DMA-drain acknowledgment; restart
+remains disabled once the ring is published and stopped. This deliberately
+requires reboot and retains the DMA allocations until reboot. A verified
+firmware-side drain/reset protocol is still required for live recovery.
 
 ## Remaining validation gates
 

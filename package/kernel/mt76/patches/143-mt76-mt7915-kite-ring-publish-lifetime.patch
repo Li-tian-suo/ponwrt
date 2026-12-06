@@ -1,0 +1,105 @@
+From: PonWrt <build@localhost>
+Subject: [PATCH] mt76: mt7915: retain Kite DMA rings on partial publication
+
+Kite hostadpt_init caches the two ring addresses, and its INIT_DONE
+handler ignores the payload. Preflight both queues before publishing,
+retain allocations on any partial publication and use force-to-CPU as
+best effort on stop, not as proof of DMA drain. Keep 98K unchanged.
+
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -511,5 +511,7 @@
+-		airoha_npu_wlan_disable_irq(priv->npu, q->band);
+-		if (!priv->published)
+-			continue;
+-		if (airoha_npu_is_mt7916_rx_only(priv->npu))
+-			ret = mt7915_npu_send(dev, i,
++		airoha_npu_wlan_disable_irq(priv->npu, q->band);
++		if (!priv->published)
++			continue;
++		/* Kite INIT_DONE is a no-op, not a DMA stop acknowledgment. */
++		if (airoha_npu_is_mt7916_rx_only(priv->npu) ||
++		    airoha_npu_is_mt7916_kite(priv->npu))
++			ret = mt7915_npu_send(dev, i,
+@@ -525,5 +527,8 @@
+-	priv->started = false;
+-	priv->direct = false;
+-	if (priv->published && !airoha_npu_is_mt7916_rx_only(priv->npu))
+-		priv->retired = true;
+-	return err;
++	priv->started = false;
++	priv->direct = false;
++	if (priv->published && !airoha_npu_is_mt7916_rx_only(priv->npu))
++		priv->retired = true;
++	if (priv->published && airoha_npu_is_mt7916_kite(priv->npu))
++		dev_warn_once(dev->mt76.dev,
++			      "Kite DMA drain unverified; NPU restart requires reboot\n");
++	return err;
+@@ -958,6 +963,25 @@
+-	if (priv->started)
+-		return 0;
+-	if (priv->retired)
+-		return -ESHUTDOWN;
+-
+-	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
++	if (priv->started)
++		return 0;
++	if (priv->retired)
++		return -ESHUTDOWN;
++
++	/* Kite caches both ring bases as soon as the second is published.
++	 * Validate every queue before the first MMIO write.
++	 */
++	if (airoha_npu_is_mt7916_kite(priv->npu)) {
++		if (priv->band_mask != GENMASK(1, 0))
++			return -EOPNOTSUPP;
++		for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
++			struct mt7915_npu_queue *q = &priv->q[i];
++			u64 end = (u64)q->desc_dma +
++				  sizeof(*q->desc) * MT7915_NPU_DESC_NUM - 1;
++
++			if (!q->radio_desc || !q->desc || !q->desc_dma ||
++			    !q->irq_added || !q->napi_added ||
++			    upper_32_bits(end) ||
++			    ((q->desc_dma ^ end) & 0xc0000000ULL))
++				return -EINVAL;
++		}
++	}
++
++	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
+@@ -994,8 +1018,27 @@
+-		} else {
+-			regmap_write(priv->npu->regmap, q->regs + 4, MT7915_NPU_DESC_NUM);
+-			regmap_write(priv->npu->regmap, q->regs + 8, 0);
+-			regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
+-			dma_wmb();
+-			regmap_write(priv->npu->regmap, q->regs, lower_32_bits(q->desc_dma));
+-		}
+-	}
++		} else if (airoha_npu_is_mt7916_kite(priv->npu)) {
++			/* Retain the allocations even if an MMIO write fails: a
++			 * partially published ring cannot be proven unreachable.
++			 */
++			priv->published = true;
++			err = regmap_write(priv->npu->regmap, q->regs + 4,
++					   MT7915_NPU_DESC_NUM);
++			if (!err)
++				err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
++			if (!err)
++				err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
++			dma_wmb();
++			if (!err)
++				err = regmap_write(priv->npu->regmap, q->regs,
++						   lower_32_bits(q->desc_dma));
++			if (err) {
++				mt7915_npu_stop(dev);
++				return err;
++			}
++		} else {
++			regmap_write(priv->npu->regmap, q->regs + 4, MT7915_NPU_DESC_NUM);
++			regmap_write(priv->npu->regmap, q->regs + 8, 0);
++			regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
++			dma_wmb();
++			regmap_write(priv->npu->regmap, q->regs, lower_32_bits(q->desc_dma));
++		}
++	}
