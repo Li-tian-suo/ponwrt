@@ -50,7 +50,7 @@ jobs:
           mkdir -p validation
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          ./scripts/patch-pon-feeds.sh
+          bash ./scripts/patch-pon-feeds.sh
           for f in packages luci routing telephony video pon_drivers pon_userspace; do
             printf '%s %s\n' "$f" "$(git -C "feeds/$f" rev-parse HEAD)"
           done > validation/feeds.lock
