@@ -116,7 +116,7 @@ jobs:
           test -f "$marker"
           actual="$(cat "$marker")"
           test "$actual" = "$expected"
-          printf '%s\\n' "$actual" > validation/npu-provider-marker
+          printf '%s\n' "$actual" > validation/npu-provider-marker
       - name: Collect images and hashes
         run: |
           set -e
