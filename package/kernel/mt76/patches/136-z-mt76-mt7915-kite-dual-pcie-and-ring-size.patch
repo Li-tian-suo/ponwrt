@@ -27,7 +27,7 @@ as well as 98K on MT7916D.
  						MT_RXQ_RING_BASE(MT_RXQ_BAND1) +
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -483,3 +483,3 @@
+@@ -483,2 +483,2 @@
 -	if (is_98k && dev->hif2)
 +	if ((is_98k || mt7915_npu_is_kite(dev)) && dev->hif2)
  		priv->port = priv->port ? 3 : 2;
