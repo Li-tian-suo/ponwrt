@@ -23,7 +23,8 @@ for the alternative.
 ## Provider identity and host-mode selection
 
 Both firmware providers intentionally use the same case-sensitive firmware
-filenames in the HG5585F CT device tree. The firmware package therefore also
+filenames. The HG5585F image rules select a separate Kite DTB when the
+experimental provider is selected. The firmware package therefore also
 installs `/lib/firmware/airoha/en7581_MT7916_npu_provider`:
 
 - `vendor-98k` for the default vendor firmware.
@@ -32,16 +33,19 @@ installs `/lib/firmware/airoha/en7581_MT7916_npu_provider`:
 The Airoha NPU platform driver reads this marker after loading the firmware
 images and before releasing the NPU cores from reset. It publishes separate
 `mt7916_rx_only` and `mt7916_kite` identities to the MT76 host driver.
-A missing marker preserves the legacy DT-selected 98K behavior; an unknown
-marker fails probe rather than silently selecting a potentially incompatible
-host ABI.
+A missing marker preserves the legacy 98K behavior only on the vendor DT.
+Kite requires a matching marker and the `airoha,npu-mt7916-kite` DT flag;
+unknown or mismatched markers fail probe before the boot trigger.
 
-The board's `airoha,npu-mt7916-rx` property remains the legacy 98K fallback.
-When the package marker selects Kite, the driver clears the 98K-only mode:
-it does not allocate the 98K persistent host-adaptor rings and the MT76
-driver follows the generic Kite descriptor/ring path. The provider marker
-does not change the firmware binaries themselves.
-
+The vendor DT retains its original `airoha,npu-mt7916-rx` property and
+16 MiB packet buffer. Kite uses the generic host ring path and a separate
+24 MiB packet reservation: upstream `npu_internal.h` specifies 5600 Kite
+buffer IDs and `npu_wifi.h` addresses them with a 12-bit shift. The required
+span is 0x15e0000 bytes (21.875 MiB); the old 16 MiB region would overlap BA
+memory for IDs >= 4096. The new reservation is [0x93800000, 0x95000000),
+with BA unchanged at [0x95000000, 0x95200000). The original vendor DTs are
+unchanged. CT, CU and both USB-SFP variants select the matching DTB by config.
+This is a source-level layout check, not proof of hardware behavior.
 
 ## Provider-specific RX ring and dual-PCIe routing
 

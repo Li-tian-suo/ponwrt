@@ -123,6 +123,23 @@ jobs:
             cmp "$fwdir/en7581_MT7916_npu_data.bin" "$src/en7581_mt7916_npu_data.bin"
           fi
           printf '%s\n' "$actual" > validation/npu-provider-marker
+          suffix=""
+          pkt_node=npu-pkt@94000000
+          pkt_reg="0 94000000 0 1000000"
+          provider_prop=airoha,npu-mt7916-rx
+          if [ "$expected" = sirherobrine23 ]; then
+            suffix=-kite
+            pkt_node=npu-pkt@93800000
+            pkt_reg="0 93800000 0 1800000"
+            provider_prop=airoha,npu-mt7916-kite
+          fi
+          mapfile -t dtbs < <(find build_dir -type f -name "image-an7581-fiberhome-hg5585f-ct${suffix}.dtb")
+          test "${#dtbs[@]}" -eq 1
+          dtb="${dtbs[0]}"
+          test "$(fdtget -t x "$dtb" "/reserved-memory/$pkt_node" reg)" = "$pkt_reg"
+          test "$(fdtget -t x "$dtb" /reserved-memory/npu-ba@95000000 reg)" = "0 95000000 0 200000"
+          fdtget "$dtb" /soc/npu@1e900000 "$provider_prop"
+          printf '%s\n' "$pkt_reg" > validation/npu-pkt-reservation
       - name: Collect images and hashes
         run: |
           set -e
