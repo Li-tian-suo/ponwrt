@@ -104,6 +104,8 @@ define Package/airoha-en7581-mt7916-npu-firmware/install
 		$(1)/lib/firmware/airoha/en7581_MT7916_npu_rv32.bin
 	$(INSTALL_DATA) $(if $(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),$(PKG_BUILD_DIR)/selected,./files)/en7581_MT7916_npu_data.bin \
 		$(1)/lib/firmware/airoha/en7581_MT7916_npu_data.bin
+	# Match the NPU platform-driver mode to the selected firmware pair.
+	printf '%s' '$(NPU_PROVIDER_ID)' > $(1)/lib/firmware/airoha/en7581_MT7916_npu_provider
 endef
 
 $(eval $(call BuildPackage,airoha-en7581-mt7916-npu-firmware))
