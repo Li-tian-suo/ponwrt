@@ -17,10 +17,12 @@ git -C "$tmp/src" checkout -q --detach FETCH_HEAD
 test "$(git -C "$tmp/src" rev-parse HEAD)" = "$rev"
 make -C "$tmp/src" SOC=AN7581 WIFI=MT7916 CLANKER=0 NPUDBG=0 MAILTRACE=0 PROF=0 CROSS="$cross" GITREV="${rev:0:7}" OUTPUT="$tmp/output" all
 cd "$tmp/output"
-test -s en7581_mt7916_npu_rv32.bin
-test -s en7581_mt7916_npu_data.bin
+test -s an7581_mt7916_npu_rv32.bin
+test -s an7581_mt7916_npu_data.bin
+mv an7581_mt7916_npu_rv32.bin en7581_mt7916_npu_rv32.bin
+mv an7581_mt7916_npu_data.bin en7581_mt7916_npu_data.bin
 printf '%s\n' "$rev" > source.commit
-sha256sum en7581_mt7916_npu_rv32.bin en7581_mt7916_npu_data.bin > SHA256SUMS
+sha256sum an7581_mt7916_npu_rv32.bin an7581_mt7916_npu_data.bin > SHA256SUMS
 if [ -e "$dest" ]; then
   (cd "$dest" && sha256sum -c SHA256SUMS && grep -qx "$rev" source.commit)
   cmp SHA256SUMS "$dest/SHA256SUMS"
