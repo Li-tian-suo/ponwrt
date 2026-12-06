@@ -134,3 +134,22 @@ registers or EEPROM, or run traffic tests. The upstream ClankerNPU repository
 has no verified repository-wide redistribution license; this integration
 fetches the pinned source rather than vendoring it. Check redistribution
 rights before publishing alternative firmware binaries.
+
+
+## PPE return metadata capability
+
+At the pinned Sirherobrine23/ClankerNPU revision, `kite_ppe_return_isr()`
+passes bits 20:16 of PPE_WIFI_BUF_INFO to `pkt_forward_bme()`. That function
+passes them into the A-MSDU argument and sets classifier_result to zero.
+`pkt_forward()` reduces classifier_result to the predicate `== -2`, which
+is eventually written to host descriptor word 2. The audited path does
+not preserve a verified full FOE hash / CRSN pair. No safe mapping to the
+existing Linux PPE learning API has been established. Do not guess one.
+
+MT76 exposes provider identity and raw word-2 zero/one/other descriptor
+counters in read-only `npu_rx`. These are not packet or PPE hit counters.
+For Kite, `npu_ppe` reports metadata_available=0 and
+flow_learning=unsupported rather than fake zero reason counters. The
+existing vendor 98K telemetry and intra-BSS eligibility are unchanged.
+This limitation concerns host-side learning from Kite RX metadata, not
+proof that all Ethernet PPE acceleration is disabled.

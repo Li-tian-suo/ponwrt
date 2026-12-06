@@ -1,0 +1,52 @@
+From: PonWrt <build@localhost>
+Subject: [PATCH] mt76: report Kite PPE metadata capability separately
+
+The pinned Sirherobrine23/ClankerNPU Kite return path passes five FIFO
+bits through the A-MSDU field and a classifier predicate in word 2.
+Neither is a verified FOE hash and CRSN pair. Count raw word 2 values
+without feeding them to PPE learning or replay validation, and report
+unsupported metadata explicitly instead of misleading zero counters.
+The existing vendor 98K diagnostics are preserved.
+
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -79,3 +79,5 @@
+-	atomic64_t short_frame;
+-	atomic64_t reassembled;
+-};
++	atomic64_t short_frame;
++	atomic64_t reassembled;
++	/* Raw Kite word 2 values, not PPE reasons or FOE indexes. */
++	atomic64_t kite_word2[3];
++};
+@@ -412,2 +414,4 @@
+-			vendor = READ_ONCE(desc->vendor);
+-			if (sync_len && !q->shared_desc)
++			vendor = READ_ONCE(desc->vendor);
++			if (is_kite)
++				atomic64_inc(&q->kite_word2[min_t(u32, vendor, 2)]);
++			if (sync_len && !q->shared_desc)
+@@ -1256,1 +1260,7 @@
+-	seq_printf(s, "model: %u\nport: %u\nstarted: %u\ndirect: %u\nfast_pipeline: %u\nppe_learn: %lld\nlast_crsn: 0x%02x\n",
++	seq_printf(s, "provider: %s\n",
++		   airoha_npu_is_mt7916_kite(priv->npu) ?
++		   "Sirherobrine23/ClankerNPU" :
++		   airoha_npu_is_mt7916_rx_only(priv->npu) ? "vendor-98k" : "generic");
++	if (airoha_npu_is_mt7916_kite(priv->npu))
++		seq_puts(s, "ppe_metadata_available: 0\n");
++	seq_printf(s, "model: %u\nport: %u\nstarted: %u\ndirect: %u\nfast_pipeline: %u\nppe_learn: %lld\nlast_crsn: 0x%02x\n",
+@@ -1277,1 +1287,6 @@
+-		/* Read-only: the NPU owns producer; Linux returns the consumer. */
++		if (airoha_npu_is_mt7916_kite(priv->npu))
++			seq_printf(s, "band%d: kite_word2_zero_desc=%lld kite_word2_one_desc=%lld kite_word2_other_desc=%lld\n",
++				   i, atomic64_read(&q->kite_word2[0]),
++				   atomic64_read(&q->kite_word2[1]),
++				   atomic64_read(&q->kite_word2[2]));
++		/* Read-only: the NPU owns producer; Linux returns the consumer. */
+@@ -1300,1 +1315,5 @@
+-	seq_printf(s, "learn=%lld no_sta=%lld unauthorized=%lld no_vif=%lld no_backend=%lld\n",
++	if (airoha_npu_is_mt7916_kite(priv->npu)) {
++		seq_puts(s, "provider=Sirherobrine23/ClankerNPU\nmetadata_available=0\nflow_learning=unsupported\n");
++		return 0;
++	}
++	seq_printf(s, "learn=%lld no_sta=%lld unauthorized=%lld no_vif=%lld no_backend=%lld\n",
