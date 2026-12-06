@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mt76
-PKG_RELEASE:=2
+PKG_RELEASE:=7
 
 PKG_LICENSE:=BSD-3-Clause-Clear
 PKG_LICENSE_FILES:=
@@ -239,14 +239,7 @@ define KernelPackage/mt7915e
   FILES:= $(PKG_BUILD_DIR)/mt7915/mt7915e.ko
   AUTOLOAD:=$(call AutoProbe,mt7915e)
 ifneq ($(CONFIG_TARGET_mediatek_filogic)$(CONFIG_TARGET_mediatek_mt7622)$(CONFIG_TARGET_airoha_an7581),)
-  # npu_enable=1 只在装了 98K MT7916 NPU 固件、且 DT 里带
-  # airoha,npu-mt7916-rx 的板子上才成立（目前只有 ZN515XG-D）。
-  # 同一个 image 里所有机型共用一份 kmod-mt7915e，参数无法按机型区分，
-  # 所以这里必须保持 0：改成 1 会让 HG5585F 等机型去启动一条并不存在的
-  # NPU RX 通路，WiFi 直接起不来（v2.0 固件踩过这个坑）。
-  # 要在 ZN515XG-D 上开双向卸载，装好系统后手动把
-  # /etc/modules.d/mt7915e 改成 npu_enable=1 再重启。
-  MODPARAMS.mt7915e:=wed_enable=Y npu_enable=0
+  MODPARAMS.mt7915e:=wed_enable=Y npu_enable=1
 endif
 endef
 
