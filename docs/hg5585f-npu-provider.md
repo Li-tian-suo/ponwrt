@@ -85,6 +85,28 @@ send it in Kite mode. Commands used by the generic host path—PCIe address,
 descriptor setup, init-done, BA window, driver model, BAR, packet buffer,
 BA-node address and force-to-CPU—remain in the valid Kite table range.
 
+## Kite RX descriptor and BA ownership
+
+The pinned Sirherobrine23/ClankerNPU AN7581 MT7916 host adapter writes a
+24-byte descriptor, with ready in bit 0, fragment length in bits 14:1 and
+total frame length in bits 28:15. The MT76 Kite path uses those masks for
+both cache synchronization and packet assembly. Reject fragments above the
+3500-byte actual host-copy limit and inconsistent fragment counts or last
+flags. Word 2 is a classifier indicator on the audited receive path; do
+not interpret it as extended replay-validation or PPE metadata. Explicit
+Kite PPE metadata integration remains a separate task.
+
+The platform initializes the device-tree BA pool, so MT76 must not allocate
+and publish a second BA pool for Kite. The secondary reorder pool requires
+5000 * 36 bytes. Before releasing the NPU, validate both reserved regions
+for capacity, alignment, the 0x80000000..0xbfffffff address window, and
+overlap with each other or the binary region. Vendor 98K retains its
+original path.
+
+The upstream host adapter caches both descriptor ring bases on initialization.
+Do not assume an init-done or stop reply drains DMA or permits releasing the
+published buffers. Reload/recovery still requires a dedicated lifecycle audit.
+
 ## Remaining validation gates
 
 Provider selection and the known command-number collisions are now separated

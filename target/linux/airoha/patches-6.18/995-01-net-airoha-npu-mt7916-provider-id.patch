@@ -37,11 +37,42 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +	if (!npu->mt7916_rx_only && !npu->mt7916_kite &&
  	    of_property_match_string(npu->dev->of_node, "memory-region-names",
  				     "tx-pkt") >= 0) {
-@@ -614,5 +614,51 @@
+@@ -614,5 +614,88 @@
  	npu->wlan_mem_initialized = true;
  	return 0;
  }
  
++/* Kite firmware uses 30-bit DRAM offsets and a 4 KiB buffer stride. */
++static int airoha_npu_mt7916_kite_check_memory(struct airoha_npu *npu)
++{
++	struct device_node *np = npu->dev->of_node;
++	struct resource pkt, ba, binary;
++	int err;
++
++	err = of_reserved_mem_region_to_resource_byname(np, "pkt", &pkt);
++	if (err)
++		return err;
++	err = of_reserved_mem_region_to_resource_byname(np, "ba", &ba);
++	if (err)
++		return err;
++	err = of_reserved_mem_region_to_resource_byname(np, "binary", &binary);
++	if (err)
++		return err;
++
++	if (resource_size(&pkt) < 5600ULL * 4096 ||
++	    resource_size(&ba) < 5000ULL * 36 ||
++	    (pkt.start & 4095) || (ba.start & 3) ||
++	    pkt.start < 0x80000000ULL || pkt.end > 0xbfffffffULL ||
++	    ba.start < 0x80000000ULL || ba.end > 0xbfffffffULL ||
++	    (pkt.start <= ba.end && ba.start <= pkt.end) ||
++	    (pkt.start <= binary.end && binary.start <= pkt.end) ||
++	    (ba.start <= binary.end && binary.start <= ba.end))
++		return dev_err_probe(npu->dev, -EINVAL,
++				     "invalid MT7916 Kite packet/BA reservations\n");
++
++	return 0;
++}
++
 +static int airoha_npu_mt7916_provider_init(struct airoha_npu *npu)
 +{
 +	const struct firmware *fw;
@@ -83,13 +114,19 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +		return dev_err_probe(npu->dev, err,
 +				     "MT7916 NPU provider marker/DT mismatch\n");
 +
++	if (npu->mt7916_kite) {
++		err = airoha_npu_mt7916_kite_check_memory(npu);
++		if (err)
++			return err;
++	}
++
 +	dev_info(npu->dev, "MT7916 NPU provider: %s\n",
 +		 npu->mt7916_kite ? "Sirherobrine23/ClankerNPU" : "vendor 98K");
 +	return 0;
 +}
 +
  static u32 airoha_npu_wlan_queue_addr_get(struct airoha_npu *npu, int qid,
-@@ -873,7 +919,8 @@
+@@ -873,7 +956,8 @@
  	if (err)
  		return err;
  
@@ -100,12 +137,12 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +		return err;
  	if (npu->mt7916_rx_only) {
  		npu->hostadpt_desc =
-@@ -912,2 +959,4 @@
+@@ -912,2 +996,4 @@
  			 &npu->hostadpt_desc_dma);
 +	} else if (npu->mt7916_kite) {
 +		dev_info(dev, "MT7916 Kite NPU booted\n");
  	} else if (!airoha_npu_wlan_msg_get(npu, 0,
-@@ -942,6 +991,7 @@
+@@ -942,6 +1028,7 @@
  MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_DATA);
  MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_RV32);
  MODULE_FIRMWARE(NPU_EN7581_7916_FIRMWARE_DATA);
