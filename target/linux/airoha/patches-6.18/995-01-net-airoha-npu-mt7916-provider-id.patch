@@ -88,6 +88,14 @@ markers fail probe rather than silently selecting the wrong host ABI.
 +	} else if (npu->mt7916_kite) {
 +		dev_info(dev, "MT7916 Kite NPU booted\n");
  	} else if (!airoha_npu_wlan_msg_get(npu, 0,
+@@ -942,6 +984,7 @@
+ MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_DATA);
+ MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_RV32);
+ MODULE_FIRMWARE(NPU_EN7581_7916_FIRMWARE_DATA);
+ MODULE_FIRMWARE(NPU_EN7581_7916_FIRMWARE_RV32);
++MODULE_FIRMWARE("airoha/en7581_MT7916_npu_provider");
+ MODULE_FIRMWARE(NPU_EN7581_7996_FIRMWARE_DATA);
+ MODULE_FIRMWARE(NPU_EN7581_7996_FIRMWARE_RV32);
 --- a/include/linux/soc/airoha/airoha_offload.h
 +++ b/include/linux/soc/airoha/airoha_offload.h
 @@ -223,2 +223,3 @@
