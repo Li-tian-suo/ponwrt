@@ -1,0 +1,185 @@
+From: PonWrt <build@localhost>
+Subject: [PATCH] mt76: mt7915: decode Kite RX lengths and use reserved BA pool
+
+Sirherobrine23/ClankerNPU AN7581 MT7916 writes the segment length in
+bits 14:1 and frame length in bits 28:15 of host descriptor word 0.
+Use the same native masks in polling and reassembly. Its host copy is
+limited to 3500 bytes; reject longer segments and inconsistent fragment
+counts. Word 2 is a classifier indicator, not extended PN/PPE metadata.
+Keep the existing vendor 98K and other generic provider logic unchanged.
+Use the platform-published BA reservation for Kite, without overriding it
+with a second allocation.
+
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -15,7 +15,9 @@
+ #include "mac.h"
+ 
+ #define MT7915_NPU_DESC_NUM	512
+-#define MT7915_NPU_BUF_SIZE	4096
++#define MT7915_NPU_BUF_SIZE	4096
++/* Pinned Sirherobrine23/ClankerNPU host_ring_write_desc() copy limit. */
++#define MT7916_KITE_COPY_MAX	3500
+ #define MT7915_NPU_BA_SIZE	SZ_2M
+ #define MT7915_NPU_RX_DONE	NPU_RX_DMA_DESC_DONE_MASK
+ /* Clanker stores the total in the low field and the fragment in the high field. */
+@@ -59,8 +61,9 @@
+ 	u32 radio_desc;
+ 	u16 head;
+ 	u16 total;
+-	u8 part;
+-	u8 band;
++	u8 part;
++	u8 parts;
++	u8 band;
+ 	u8 local_band;
+ 	int irq;
+ 	bool napi_added;
+@@ -295,25 +298,33 @@
+ {
+ 	dev_kfree_skb_any(q->partial);
+ 	q->partial = NULL;
+-	q->part = 0;
+-	q->total = 0;
+-}
++	q->part = 0;
++	q->parts = 0;
++	q->total = 0;
++}
+ 
+ /* Normal packets may be interleaved between the fragments of a large packet. */
+ static struct sk_buff *mt7915_npu_rx(struct mt7915_npu_queue *q, u32 ctrl,
+ 				      u32 info, void *data)
+ {
+-	bool is_98k = airoha_npu_is_mt7916_rx_only(q->dev->npu->npu);
+-	unsigned int len = is_98k ? FIELD_GET(NPU_RX_DMA_DESC_LEN_MASK, ctrl) :
+-				    FIELD_GET(MT7915_NPU_RX_LEN, ctrl);
+-	unsigned int cur = is_98k ? FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl) :
+-				    FIELD_GET(MT7915_NPU_RX_CUR_LEN, ctrl);
++	bool is_98k = airoha_npu_is_mt7916_rx_only(q->dev->npu->npu);
++	bool is_kite = mt7915_npu_is_kite(q->dev);
++	bool native_len = is_98k || is_kite;
++	unsigned int len = native_len ? FIELD_GET(NPU_RX_DMA_DESC_LEN_MASK, ctrl) :
++				       FIELD_GET(MT7915_NPU_RX_LEN, ctrl);
++	unsigned int cur = native_len ? FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl) :
++				       FIELD_GET(MT7915_NPU_RX_CUR_LEN, ctrl);
+ 	unsigned int part = FIELD_GET(MT7915_NPU_RX_PART, info);
+ 	unsigned int parts = FIELD_GET(MT7915_NPU_RX_PARTS, info);
+ 	struct sk_buff *skb;
+ 
+-	if (!cur || cur > MT7915_NPU_BUF_SIZE || cur > len)
+-		goto invalid;
++	if (!cur || cur > MT7915_NPU_BUF_SIZE || cur > len)
++		goto invalid;
++	/* Kite clamps the actual host DMA copy to 3500 bytes. Never expose
++	 * the uncopied tail even if the descriptor advertises more.
++	 */
++	if (is_kite && cur > MT7916_KITE_COPY_MAX)
++		goto invalid;
+ 
+ 	if (cur == len) {
+ 		skb = napi_alloc_skb(&q->napi, len);
+@@ -324,15 +335,21 @@
+ 		return skb;
+ 	}
+ 
+-	if (part == 1) {
+-		mt7915_npu_drop_partial(q);
++	if (is_kite && (parts < 2 || !part || part > parts ||
++			!!(ctrl & MT7915_NPU_RX_LAST) != (part == parts)))
++		goto invalid;
++
++	if (part == 1) {
++		mt7915_npu_drop_partial(q);
+ 		q->partial = napi_alloc_skb(&q->napi, len);
+ 		if (!q->partial)
+ 			atomic64_inc(&q->alloc_fail);
+-		q->total = len;
+-	}
+-
+-	if (!q->partial || part != q->part + 1U || q->total != len ||
++		q->total = len;
++		q->parts = parts;
++	}
++
++	if (!q->partial || part != q->part + 1U || q->total != len ||
++	    (is_kite && q->parts != parts) ||
+ 	    cur > len - q->partial->len || cur > skb_tailroom(q->partial))
+ 		goto invalid;
+ 
+@@ -345,10 +362,11 @@
+ 		goto invalid;
+ 
+ 	skb = q->partial;
+-	q->partial = NULL;
+-	q->part = 0;
+-	q->total = 0;
+-	atomic64_inc(&q->reassembled);
++	q->partial = NULL;
++	q->part = 0;
++	q->parts = 0;
++	q->total = 0;
++	atomic64_inc(&q->reassembled);
+ 	return skb;
+ 
+ invalid:
+@@ -363,8 +381,9 @@
+ 	struct mt7915_dev *dev = q->dev;
+ 	struct airoha_npu *npu = dev->npu->npu;
+ 	enum mt76_rxq_id qid = MT_RXQ_NPU0 + q->local_band;
+-	bool is_98k = airoha_npu_is_mt7916_rx_only(npu);
+-	int done = 0;
++	bool is_98k = airoha_npu_is_mt7916_rx_only(npu);
++	bool is_kite = airoha_npu_is_mt7916_kite(npu);
++	int done = 0;
+ 	s64 max;
+ 
+ 	atomic64_inc(&q->napi_polls);
+@@ -380,7 +399,7 @@
+ 
+ 		dma_rmb();
+ 		{
+-			unsigned int cur = is_98k ?
++			unsigned int cur = (is_98k || is_kite) ?
+ 				FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl) :
+ 				FIELD_GET(MT7915_NPU_RX_CUR_LEN, ctrl);
+ 			unsigned int sync_len = min_t(unsigned int, cur,
+@@ -398,7 +417,10 @@
+ 					    q->buf + q->head * MT7915_NPU_BUF_SIZE :
+ 					    page_address(q->buf_pages[q->head]));
+ 			if (skb && skb->len >= MT_TXD_SIZE) {
+-				u32 rx_info = is_98k ? info : vendor;
++				/* Kite word 2 is a classifier indicator, not the
++				 * extended host PN/PPE status. Do not synthesize it.
++				 */
++				u32 rx_info = is_98k ? info : (is_kite ? 0 : vendor);
+ 
+ 				memset(skb->cb, 0, sizeof(skb->cb));
+ 				atomic64_inc(&q->packets);
+@@ -708,9 +730,10 @@
+ 		goto cleanup;
+ 	}
+ 
+-	if (!is_98k) {
+-		mutex_lock(&mt7915_npu_lock);
+-		if (!mt7915_npu_ba_pool)
++	/* Kite uses the DT-reserved BA pool published by the NPU driver. */
++	if (!is_98k && !airoha_npu_is_mt7916_kite(npu)) {
++		mutex_lock(&mt7915_npu_lock);
++		if (!mt7915_npu_ba_pool)
+ 			mt7915_npu_ba_pool = dma_alloc_coherent(npu->dev,
+ 								MT7915_NPU_BA_SIZE,
+ 								&mt7915_npu_ba_dma,
+@@ -840,9 +863,9 @@
+ 				      model, GFP_KERNEL);
+ 		if (err)
+ 			goto cleanup;
+-		if (!is_98k) {
+-			err = mt7915_npu_send(dev, i,
+-					      WLAN_FUNC_SET_WAIT_DRAM_BA_NODE_ADDR,
++		if (!is_98k && !airoha_npu_is_mt7916_kite(npu)) {
++			err = mt7915_npu_send(dev, i,
++					      WLAN_FUNC_SET_WAIT_DRAM_BA_NODE_ADDR,
+ 					      lower_32_bits(priv->ba_dma),
+ 					      GFP_KERNEL);
+ 			if (err)
