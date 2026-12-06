@@ -169,3 +169,16 @@ The original 98K firmware is unaffected. The r1 cache directory separates
 these outputs from previous unpatched images, and the package verifies
 the source patch digest as well as the binary hashes. This is not a
 firmware compile or hardware validation. Cloud validation is manual only.
+
+## Local firmware hardening revision r2
+
+Patch 002 orders the AN7581 Kite fast-pipeline slot handoff: read ready ID,
+acquire fence, read length; clear length, release fence, then publish empty
+ID. Producer acquires after observing empty and releases before publishing
+ready ID. This removes the sequentially consistent race in which the old
+consumer clears a newly published length. RISC-V fences order accesses but
+are not a substitute for cache coherency validation on hardware. The r2
+cache checks the ordered two-patch SHA256 manifest. Existing r1 remains
+available for comparison, not a verified firmware. TDMA lock selection
+is still open: upstream queue mutexes already use IDs 10/11, and recursive
+acquisition may stall the bus; do not blindly reuse the vendor lock.

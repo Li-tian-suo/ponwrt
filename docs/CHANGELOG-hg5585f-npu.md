@@ -151,3 +151,14 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Rollback: 回退范围和顺序、配置/固件配对要求、已知副作用。
 - Status: draft / static-checked / build-passed / hardware-validated / blocked；每个 Provider 独立记录。
 - Commit: 本记录随代码同一提交保存，完整 SHA 由 Git 历史提供（避免提交自引用）；下一阶段可补上对应链接。
+
+## 8. 后续工程记录
+
+### 2026-12-07 / S10 / Fast Pipeline 所有权交接（r2）
+- Base: `225201bda6d2fd56ee7a0176c710bcc03833c856`；目标 HG5585F AN7581/MT7916，Sirherobrine23/ClankerNPU 固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。
+- Root cause: `npu_wifi_rx.c:776-779,856-859`（固定上游），消费者先写空 ID 再清长度，生产者可能在中间接管槽位；新长度可被旧消费者覆盖。volatile 不提供跨 hart 硬件排序。上游 `npu_wifi_init.c:179-184` 已将锁 10/11 分配给 Wi-Fi 队列，不能直接挪用。
+- Changes: 新增 `package/firmware/airoha-en7581-mt7916-npu-firmware/patches-sirherobrine23/002-an7581-kite-pipeline-ownership.patch`；生产者读空 ID 后 acquire fence，写长度后 release fence 才发布 ID；消费者读 ready ID 后 acquire，清长度并 release 后才发布空 ID。保留 r1 补丁 001。构建脚本、固件包 Makefile、手动 CI 同步切换 r2 缓存，按固定顺序校验两个源码补丁 SHA256；PKG_RELEASE 8→9；更新架构文档。原厂 98K 二进制、三项 guard、DTB 及 Host 代码均不改。
+- Verification: 两个修改块均在固定上游源码中唯一精确匹配；补丁 001 涉及其他源文件，不改变本补丁上下文。JS 顺序一致性模型枚举两组写操作的 6 种交错：旧实现合法交错 3 种，2 种可清零新长度；修复后合法交错 1 种，0 种出现该竞争。此为逻辑模型，不是 RV32 编译、弱内存模型证明或实机测试。手动触发保持不变。
+- Rollback: 单独回退 S10 提交（含补丁 002、缓存 r2、manifest、包版本、CI 路径和文档）；恢复 r1 构建规则并重新生成固件，不能混用缓存，禁止强推。原厂 98K 仍为默认。
+- Status: static-checked（仅上述源码/模型检查）；实验 Provider 完整编译、缓存一致性、TDMA 多核锁、Fast Flag 运行中切换及实机尚待验证。原厂 98K 未重新编译。
+- Commit: 本记录与代码同一原子提交；以 Git 历史为准。
