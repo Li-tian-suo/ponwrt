@@ -1,5 +1,9 @@
 # HG5585F NPU provider selection
 
+See [engineering changelog and rollback checkpoints](CHANGELOG-hg5585f-npu.md)
+and [repository development rules](../AGENTS.md) for the required change
+record, verification and manual CI workflow.
+
 Default provider: vendor 98K with the existing three Enceka firmware patches.
 Experimental provider: Sirherobrine23/ClankerNPU at
 `8872070fc3859fe45b41af8acc72be2553ecce71`, built for AN7581 + MT7916 with

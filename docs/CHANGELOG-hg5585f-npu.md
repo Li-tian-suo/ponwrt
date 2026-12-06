@@ -1,0 +1,153 @@
+# HG5585F / EN7581 NPU 工程变更日志
+
+> 2026-12-07（UTC+8）补录。依据远端 Git 历史及 Actions 查询重建；不是此前逐次维护的原始记录。历史功能状态以对应提交为准，源码检查不等于编译或实机通过。范围：2026-12-06 Enceka 合并基线至 [3d804d29](https://github.com/Li-tian-suo/ponwrt/commit/3d804d293436588bf554ddd09cf4f401fe2becb6)，共 38 个提交、21 个净变更文件。更早的项目历史不在本次补录范围内。
+
+## 1. 基线与恢复点
+
+| 类型 | Git 提交 | 证据 / 限制 |
+|---|---|---|
+| 98K 合并前验证 | [5dfa5dda](https://github.com/Li-tian-suo/ponwrt/commit/5dfa5dda594c169c3fef83da8060a8dda554ad95) | [Actions 47644563845](https://github.com/Li-tian-suo/ponwrt/actions/runs/47644563845) success；2026-12-06 20:49:28 UTC+8 完成。仅证明该 integration 提交构建成功，不证明合并后 master 或实机通过。 |
+| Enceka 合并 | [c539823d](https://github.com/Li-tian-suo/ponwrt/commit/c539823d87d988a4e7214dadec70308a44b01dc3) | 合并 7009a7f8 和 5dfa5dda；包含此前 HG5380A/HG5580A UBI 及 98K 优化。 |
+| 98K 源码回退基线 B0 | [1a0b77a3](https://github.com/Li-tian-suo/ponwrt/commit/1a0b77a3c8a91108cdbe866932f4475663bafdf3) | SRAM patch 顺序修正后的 master；不是已验证的可刷镜像。 |
+| 当前开发快照 D0 | [3d804d29](https://github.com/Li-tian-suo/ponwrt/commit/3d804d293436588bf554ddd09cf4f401fe2becb6) | 双 Provider、Host 适配及固件 r1；未完成全量编译、实机验证。 |
+
+上游固定：Sirherobrine23/ClankerNPU `8872070fc3859fe45b41af8acc72be2553ecce71`；
+MT76 固定：`21c0868e12ee8a40705c83cae12d189aafad6a18`。
+目标 AN7581 + MT7916；CLANKER=0。原厂 98K 默认，不将专用二进制补丁应用于另一 Provider。
+
+## 2. 阶段变更、依赖与验证记录
+
+| 阶段 | 主要提交（完整 SHA 可点开） | 改动 / 依赖 | 验证与限制 |
+|---|---|---|---|
+| S0 主线 CI 与错误路线 | [ca4448c8](https://github.com/Li-tian-suo/ponwrt/commit/ca4448c86ebd0ab9b0175d0d7275676a7caa38d4) [c11a40f4](https://github.com/Li-tian-suo/ponwrt/commit/c11a40f475bcad46777b890506172cb697f0a0d6) [ff7a34ef](https://github.com/Li-tian-suo/ponwrt/commit/ff7a34ef404c31069a312abd5bdf11bd07aab07b) | 改 master 触发；错误接入 LibrANPU，随后停用。 | LibrANPU 工作流仅保留历史记录，不能作为有效方案。 |
+| S1 固件选择与恢复 | [83e07ac8](https://github.com/Li-tian-suo/ponwrt/commit/83e07ac8f9b7a9721a430abb12436e5038be7916) [c6f4ceda](https://github.com/Li-tian-suo/ponwrt/commit/c6f4ceda07297d7a38cde5d7cc8fc96597cf6aa7) [3b46da08](https://github.com/Li-tian-suo/ponwrt/commit/3b46da08f031ef191b0454f863e65baf8da0ebe6) [7492b655](https://github.com/Li-tian-suo/ponwrt/commit/7492b6550fac7913f5b0347a4b33410a96d7ebc1) [f92f710a](https://github.com/Li-tian-suo/ponwrt/commit/f92f710a2222275951a71d395bd186897b2b76e8) [f4e07d28](https://github.com/Li-tian-suo/ponwrt/commit/f4e07d28c274593cdd7ea36c2815ea2a3bcc0595) [98e0bd93](https://github.com/Li-tian-suo/ponwrt/commit/98e0bd937cda1cce21cab717918ccb7567ab5c78) | Kconfig 互斥、固定源码构建、AN7581 文件名转换；3b46da08 使用旧树导致部分文件回退，后续恢复。记录命令 30 冲突。 | 尚无完整构建；不要单独回退恢复提交。 |
+| S2 Provider Host ABI | [e8d5ee06](https://github.com/Li-tian-suo/ponwrt/commit/e8d5ee06b8a1e66250371cdd5d8c7f56cde1d16f) [92ad0bfc](https://github.com/Li-tian-suo/ponwrt/commit/92ad0bfccfbe4e4e24874fb247bd4277b035b807) [de599122](https://github.com/Li-tian-suo/ponwrt/commit/de5991222cd03129b30f6304e823ded9d36b6ad1) [4293dd2f](https://github.com/Li-tian-suo/ponwrt/commit/4293dd2f28cd832dfb722a687f0ca5ebc574d6ec) [60c0f015](https://github.com/Li-tian-suo/ponwrt/commit/60c0f0155cd301ab3596fab0185df63ae8e9384d) | 995-01 / 136，provider marker，区分 98K 与 Kite；避开已知 SET[30]、GET[10]、SET[32] 冲突。 | 补丁上下文和 hunk 多次修正；未验证全部命令语义。 |
+| S3 双频、PCIe 与 CI | [e9a53764](https://github.com/Li-tian-suo/ponwrt/commit/e9a53764b43450b10277fadaf574a0d135cb176f) [318f6449](https://github.com/Li-tian-suo/ponwrt/commit/318f644965fc914d8cd703385f530b07d742709b) [077b90a4](https://github.com/Li-tian-suo/ponwrt/commit/077b90a4c22741ef6c8838924d2c3dcc82116d4b) [f2856cd8](https://github.com/Li-tian-suo/ponwrt/commit/f2856cd87eb4484211080558470d3e95c2d38f27) [5e0f43d0](https://github.com/Li-tian-suo/ponwrt/commit/5e0f43d01c02055bb1ec07c73d54102882ca2696) | 136-z、138、141；768/1536 Ring 分离，HIF2、DBDC model 2；rootfs 固件成对检查。 | 当时对 npu.c、dma.c、mt7915.h 的 93 个 hunk 做了文本上下文应用检查；不是编译。 |
+| S4 DT 内存布局 | [402ede89](https://github.com/Li-tian-suo/ponwrt/commit/402ede89ca028365a54b39b44b74109ac31e099d) | 4 个实验 DTB、24 MiB packet pool、DT/marker 匹配、image 规则及 CI 检查。 | 新区间设计未经过 dtc/完整构建/实机核验。 |
+| S5 RX/BA | [78fda9cd](https://github.com/Li-tian-suo/ponwrt/commit/78fda9cd557b47c0a8d908532130182ccf0c7185) [3648c5cd](https://github.com/Li-tian-suo/ponwrt/commit/3648c5cdee186a4cfac85419aad2f663694bdf1c) | 142 + 995-01；24 字节描述符长度、3500 字节复制上限、分片、BA 预留池及地址边界。 | 当时两份补丁 20 个 hunk 计数检查；语义与缓存一致性仍待验证。 |
+| S6 DMA 生命周期 | [78173985](https://github.com/Li-tian-suo/ponwrt/commit/78173985d369a74e80c66ee354d277039b742d29) | 143；双队列预检、部分发布失败时保留 DMA、停止改为尽力 Force-to-CPU。 | 4 个 hunk 格式检查；无可靠 DMA drain ACK，停止后重启整机。 |
+| S7 PPE 诊断 | [d3c03559](https://github.com/Li-tian-suo/ponwrt/commit/d3c035599cd38d6268d0ff6d2fa731c6d796b282) | 144；Word 2 原始计数、Provider、metadata_available 与 Flow Learning 能力显示。 | npu.c 累计 90 个 hunk 文本上下文匹配；未接通完整 FOE hash/CRSN。 |
+| S8 手动 CI | [385eaf57](https://github.com/Li-tian-suo/ponwrt/commit/385eaf579556a35db93ba028c39fddb7e6b8ea1b) | 移除 push master 自动触发。 | 当时提交新增 Actions 0；旧队列不因该提交自动取消。 |
+| S9 固件 r1 | [3d804d29](https://github.com/Li-tian-suo/ponwrt/commit/3d804d293436588bf554ddd09cf4f401fe2becb6) | 本地源码补丁 001，TDMA 长度下溢、Buffer ID、4 KiB 边界、最小帧补齐；构建缓存 r1、补丁 SHA256 校验。 | 10/10 JS 边界逻辑模拟；非编译后的固件测试。新增 Actions 0。 |
+
+## 3. 当前已知问题与放行条件
+
+- P0：完整内核/MT76/DTB 补丁应用和双 Provider 编译尚未验证；不能把上述历史的部分静态检查累计视作当前整树测试。
+- P0：固件 TDMA 多核同步、Fast Pipeline 发布/消费顺序、Buffer ID 回收和异常分片仍待审计。
+- P0：停止后的 DMA/无线 PCIe 访问是否完全停止未证实，禁止宣称可热重载；审计初始化失败及所有资源所有权。
+- P0：确认新 DTB 的全局 reserved-memory 无重叠、实际 DRAM 覆盖及 initramfs/rootfs 固件 marker 可见性；核对实际编译后的地址与固件 ABI。
+- P1：PPE FOE hash/CRSN 的完整元数据未建立；现有实验 Provider 的 Host Flow Learning 标为 unsupported。不能据此宣称全部有线 PPE 关闭或无线硬件加速成功。
+- P1：BA/BAR、授权、PN/重放、IPv4/IPv6/PPPoE、Intra-BSS 需要独立验证。
+- P2：LuCI Provider 和能力监控尚未接入。
+- 上游整体再分发许可未确认，不发布实验 BIN 至公共 Release，直到核实授权。
+- 云编译手动触发，先集中修 Bug，再审查通过后分别验证两套 Provider。刷机、寄存器试错、EEPROM/factory 写入及流量测试不属于当前工作。
+
+## 4. 回退手册
+
+### A. 仅关闭实验 Provider
+
+在 menuconfig 选择原厂 98K，确保 `CONFIG_AIROHA_MT7916_NPU_VENDOR_98K=y` 且另一选项关闭，恢复三项原厂 guard（默认 y），重新生成配置、核对 DTB 与 firmware pair/marker。仅切换 Provider 不等于回退全部 Host 补丁；新镜像仍需验证。不要混用 BIN、DTB、marker。
+
+### B. 对照历史源码（不修改 master）
+
+先检查本地工作区并获取远端最新历史。使用 detached worktree，避免覆盖当前构建树：
+
+```sh
+git status --short
+git fetch origin master
+git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475663bafdf3
+```
+
+若需要实际已构建过的 integration 源码，使用上表 5dfa5dda 而非 B0。旧工作流可能含自动触发；不要推送其历史配置。不得将旧产物直接当作当前可刷版本。
+
+### C. 回退单次改动或整个适配阶段
+
+先检查 `git show <SHA>`、`git log --oneline <SHA>..origin/master` 和 `git diff <SHA> origin/master`。有后续依赖的补丁应按逆序成组撤回；回退前必须确认无其他人的变更被覆盖。使用 `git revert --no-commit <SHA>` 在本地审查，存在冲突则解决或 `git revert --abort`。不要使用 force push、reset --hard 或盲目 revert 全部 38 个提交。历史 S8 手动 CI 必须保留，防止回退后自动启动构建。完成逆向 diff、重新记录日志、得到确认后再提交回退。这里未实际执行任何回退。
+
+### D. 固件回退
+
+必须核验设备型号、刷机格式、原有可恢复固件的 SHA256/MD5、大小和恢复路径；源码提交不是固件备份。未确认可恢复产物前不刷机。保留 UBI/ITB 设备规则，不改 EEPROM/factory。用户批准每次刷机前，先报告改动、方式和风险。
+
+## 5. 完整 Git 提交账本
+
+时间均为 UTC，按从旧到新排序。链接含完整 SHA；父提交列用于追溯。提交主题来自 Git，保留历史错误命名。阶段表不重复罗列所有修正偏移的提交，以下账本覆盖全部 38 个提交。
+
+| UTC 时间 | 提交 | 父提交（短 SHA） | Git 原始提交主题 |
+|---|---|---|---|
+| 2026-12-06 16:32:13 | [ca4448c8](https://github.com/Li-tian-suo/ponwrt/commit/ca4448c86ebd0ab9b0175d0d7275676a7caa38d4) | `1a0b77a3` | ci: run HG5585F 98K validation on master |
+| 2026-12-06 16:36:49 | [c11a40f4](https://github.com/Li-tian-suo/ponwrt/commit/c11a40f475bcad46777b890506172cb697f0a0d6) | `ca4448c8` | ci: add isolated pinned LibrANPU firmware builds |
+| 2026-12-06 16:54:49 | [ff7a34ef](https://github.com/Li-tian-suo/ponwrt/commit/ff7a34ef404c31069a312abd5bdf11bd07aab07b) | `c11a40f4` | ci: retire unintended LibrANPU workflow |
+| 2026-12-06 16:57:33 | [83e07ac8](https://github.com/Li-tian-suo/ponwrt/commit/83e07ac8f9b7a9721a430abb12436e5038be7916) | `ff7a34ef` | firmware: select vendor 98K or experimental Sirherobrine23/ClankerNPU |
+| 2026-12-06 17:09:49 | [c6f4ceda](https://github.com/Li-tian-suo/ponwrt/commit/c6f4ceda07297d7a38cde5d7cc8fc96597cf6aa7) | `83e07ac8` | fix(npu): match Sirherobrine23 firmware output names |
+| 2026-12-06 17:10:48 | [3b46da08](https://github.com/Li-tian-suo/ponwrt/commit/3b46da08f031ef191b0454f863e65baf8da0ebe6) | `c6f4ceda` | mt76: document dual MT7916 NPU firmware ABI paths |
+| 2026-12-06 17:33:12 | [7492b655](https://github.com/Li-tian-suo/ponwrt/commit/7492b6550fac7913f5b0347a4b33410a96d7ebc1) | `3b46da08` | fix(npu): restore provider selection and validation workflow |
+| 2026-12-06 17:33:15 | [f92f710a](https://github.com/Li-tian-suo/ponwrt/commit/f92f710a2222275951a71d395bd186897b2b76e8) | `7492b655` | fix(npu): restore provider selection and validation workflow |
+| 2026-12-06 17:33:28 | [f4e07d28](https://github.com/Li-tian-suo/ponwrt/commit/f4e07d28c274593cdd7ea36c2815ea2a3bcc0595) | `f92f710a` | fix(npu): restore pinned Sirherobrine23 firmware builder |
+| 2026-12-06 17:35:02 | [98e0bd93](https://github.com/Li-tian-suo/ponwrt/commit/98e0bd937cda1cce21cab717918ccb7567ab5c78) | `f4e07d28` | docs(npu): record confirmed Kite mailbox command collision |
+| 2026-12-06 17:50:11 | [e8d5ee06](https://github.com/Li-tian-suo/ponwrt/commit/e8d5ee06b8a1e66250371cdd5d8c7f56cde1d16f) | `98e0bd93` | fix(npu): select MT7916 host ABI from firmware provider marker |
+| 2026-12-06 17:50:51 | [92ad0bfc](https://github.com/Li-tian-suo/ponwrt/commit/92ad0bfccfbe4e4e24874fb247bd4277b035b807) | `e8d5ee06` | fix(mt76): skip Kite SET_WAIT command 30 collision |
+| 2026-12-06 17:51:33 | [c25701f0](https://github.com/Li-tian-suo/ponwrt/commit/c25701f0095bc8328fe23f70939c59260b84b892) | `92ad0bfc` | fix(npu): correct provider patch hunk offsets |
+| 2026-12-06 17:51:37 | [2f7ef726](https://github.com/Li-tian-suo/ponwrt/commit/2f7ef7266324619ad33091b80343de23ebfe7016) | `c25701f0` | fix(mt76): correct Kite ABI patch hunk counts |
+| 2026-12-06 17:52:01 | [e0e5f869](https://github.com/Li-tian-suo/ponwrt/commit/e0e5f86948066eb7a7a264ffd15e8c11755d8159) | `2f7ef726` | fix(firmware): ship explicit MT7916 NPU provider identity |
+| 2026-12-06 17:52:13 | [de599122](https://github.com/Li-tian-suo/ponwrt/commit/de5991222cd03129b30f6304e823ded9d36b6ad1) | `e0e5f869` | fix(firmware): add provider marker to MT7916 firmware package |
+| 2026-12-06 17:52:51 | [4293dd2f](https://github.com/Li-tian-suo/ponwrt/commit/4293dd2f28cd832dfb722a687f0ca5ebc574d6ec) | `de599122` | docs(npu): document provider marker and Kite ABI guards |
+| 2026-12-06 17:55:57 | [47e757aa](https://github.com/Li-tian-suo/ponwrt/commit/47e757aad9055d0ad1f8ed20024f1569059152c1) | `4293dd2f` | fix(mt76): align Kite ABI patch offsets after 98K pipeline patch |
+| 2026-12-06 17:56:11 | [c7a29848](https://github.com/Li-tian-suo/ponwrt/commit/c7a2984849f5a1c71caf41660972ccffe4e73fa8) | `47e757aa` | fix(mt76): correct cumulative Kite patch offsets |
+| 2026-12-06 18:01:18 | [e9a53764](https://github.com/Li-tian-suo/ponwrt/commit/e9a53764b43450b10277fadaf574a0d135cb176f) | `c7a29848` | fix(mt76): preserve Kite RX ring size and dual-PCIe routing |
+| 2026-12-06 18:02:02 | [c3442c50](https://github.com/Li-tian-suo/ponwrt/commit/c3442c5063c4d48ae361da89bf3fe6885ead3620) | `e9a53764` | docs(npu): document Kite ring size and HIF2 routing |
+| 2026-12-06 18:02:13 | [cec08a2a](https://github.com/Li-tian-suo/ponwrt/commit/cec08a2a09d0b94c29bd4a7f0b1af5ad7c40ea27) | `c3442c50` | docs(mt76): clarify provider-specific RX ring limits |
+| 2026-12-06 18:04:20 | [b45f37f8](https://github.com/Li-tian-suo/ponwrt/commit/b45f37f8382c1daf8141433e16581b3b64c9a3b7) | `cec08a2a` | fix(mt76): align Kite HIF2 patch context |
+| 2026-12-06 18:05:17 | [60c0f015](https://github.com/Li-tian-suo/ponwrt/commit/60c0f0155cd301ab3596fab0185df63ae8e9384d) | `b45f37f8` | fix(npu): declare MT7916 provider marker firmware dependency |
+| 2026-12-06 18:05:33 | [a2fdf987](https://github.com/Li-tian-suo/ponwrt/commit/a2fdf987c74c8b3b37a2e36b5523796e37ff804b) | `60c0f015` | fix(mt76): correct dual-PCIe patch hunk count |
+| 2026-12-06 18:06:12 | [e4927211](https://github.com/Li-tian-suo/ponwrt/commit/e4927211262c74d68f8af67f6f5bc7fe8c0d4162) | `a2fdf987` | docs(mt76): clarify dual-PCIe port mapping for both providers |
+| 2026-12-06 18:12:31 | [318f6449](https://github.com/Li-tian-suo/ponwrt/commit/318f644965fc914d8cd703385f530b07d742709b) | `e4927211` | fix(mt76): preserve Kite prototype through intra-BSS patch |
+| 2026-12-06 18:12:59 | [dc704ae9](https://github.com/Li-tian-suo/ponwrt/commit/dc704ae9088f47ae05302e92ef40d2723478ffab) | `318f6449` | fix(mt76): adjust intra-BSS patch offset after Kite helper |
+| 2026-12-06 18:15:10 | [077b90a4](https://github.com/Li-tian-suo/ponwrt/commit/077b90a4c22741ef6c8838924d2c3dcc82116d4b) | `dc704ae9` | ci(npu): verify firmware package provider marker |
+| 2026-12-06 18:15:26 | [f2856cd8](https://github.com/Li-tian-suo/ponwrt/commit/f2856cd87eb4484211080558470d3e95c2d38f27) | `077b90a4` | fix(ci): write provider marker artifact with newline |
+| 2026-12-06 18:25:34 | [5e0f43d0](https://github.com/Li-tian-suo/ponwrt/commit/5e0f43d01c02055bb1ec07c73d54102882ca2696) | `f2856cd8` | fix(npu): correct Kite DBDC probe and validate installed firmware pair |
+| 2026-12-06 18:31:55 | [402ede89](https://github.com/Li-tian-suo/ponwrt/commit/402ede89ca028365a54b39b44b74109ac31e099d) | `5e0f43d0` | fix(npu): reserve separate Kite packet pool and enforce DT provider match |
+| 2026-12-06 18:35:26 | [78fda9cd](https://github.com/Li-tian-suo/ponwrt/commit/78fda9cd557b47c0a8d908532130182ccf0c7185) | `402ede89` | fix(mt76): decode Kite RX descriptor lengths and preserve reserved BA pool |
+| 2026-12-06 18:37:05 | [3648c5cd](https://github.com/Li-tian-suo/ponwrt/commit/3648c5cdee186a4cfac85419aad2f663694bdf1c) | `78fda9cd` | fix(npu): validate Kite reserved DMA ranges before boot |
+| 2026-12-06 18:39:54 | [78173985](https://github.com/Li-tian-suo/ponwrt/commit/78173985d369a74e80c66ee354d277039b742d29) | `3648c5cd` | fix(mt76): guard Kite partial DMA ring publication and stop |
+| 2026-12-06 18:42:56 | [d3c03559](https://github.com/Li-tian-suo/ponwrt/commit/d3c035599cd38d6268d0ff6d2fa731c6d796b282) | `78173985` | mt76: expose Kite RX metadata capability and diagnostic counters |
+| 2026-12-06 18:45:03 | [385eaf57](https://github.com/Li-tian-suo/ponwrt/commit/385eaf579556a35db93ba028c39fddb7e6b8ea1b) | `d3c03559` | ci: run HG5585F validation only on manual dispatch |
+| 2026-12-06 18:47:41 | [3d804d29](https://github.com/Li-tian-suo/ponwrt/commit/3d804d293436588bf554ddd09cf4f401fe2becb6) | `385eaf57` | fix(npu): bound Kite firmware TDMA lengths and isolate patched build cache |
+
+## 6. 净变更文件清单（B0 → D0）
+
+[完整比较](https://github.com/Li-tian-suo/ponwrt/compare/1a0b77a3c8a91108cdbe866932f4475663bafdf3...3d804d293436588bf554ddd09cf4f401fe2becb6)
+
+| 路径 | 状态 | 行数变化 |
+|---|---|---|
+| `.github/workflows/hg5585f-98k-validation.yml` | modified | +70/-7 |
+| `.github/workflows/libranpu-build.yml` | added | +10/-0 |
+| `docs/hg5585f-npu-provider.md` | added | +167/-0 |
+| `package/firmware/airoha-en7581-mt7916-npu-firmware/Makefile` | modified | +48/-6 |
+| `package/firmware/airoha-en7581-mt7916-npu-firmware/patches-sirherobrine23/001-an7581-kite-tdma-length-bounds.patch` | added | +63/-0 |
+| `package/kernel/mt76/patches/134-mt76-mt7915-adapt-npu-rx-for-airoha-98k.patch` | modified | +15/-6 |
+| `package/kernel/mt76/patches/136-mt76-mt7915-skip-kite-mailbox-collisions.patch` | added | +57/-0 |
+| `package/kernel/mt76/patches/136-z-mt76-mt7915-kite-dual-pcie-and-ring-size.patch` | added | +48/-0 |
+| `package/kernel/mt76/patches/138-mt76-mt7915-watch-one-npu-ppe-hash.patch` | modified | +2/-2 |
+| `package/kernel/mt76/patches/141-mt76-mt7915-direct-intra-bss-ppe-offload.patch` | modified | +3/-2 |
+| `package/kernel/mt76/patches/142-mt76-mt7915-kite-rx-descriptor-and-ba-pool.patch` | added | +185/-0 |
+| `package/kernel/mt76/patches/143-mt76-mt7915-kite-ring-publish-lifetime.patch` | added | +105/-0 |
+| `package/kernel/mt76/patches/144-mt76-mt7915-kite-ppe-capability-and-rx-diagnostics.patch` | added | +52/-0 |
+| `scripts/build-sirherobrine23-npu.sh` | added | +37/-0 |
+| `target/linux/airoha/dts/an7581-fiberhome-hg5585f-ct-kite.dts` | added | +3/-0 |
+| `target/linux/airoha/dts/an7581-fiberhome-hg5585f-ct-usb-sfp-kite.dts` | added | +3/-0 |
+| `target/linux/airoha/dts/an7581-fiberhome-hg5585f-cu-kite.dts` | added | +3/-0 |
+| `target/linux/airoha/dts/an7581-fiberhome-hg5585f-cu-usb-sfp-kite.dts` | added | +3/-0 |
+| `target/linux/airoha/dts/an7581-fiberhome-hg5585f-kite.dtsi` | added | +19/-0 |
+| `target/linux/airoha/image/an7581.mk` | modified | +4/-4 |
+| `target/linux/airoha/patches-6.18/995-01-net-airoha-npu-mt7916-provider-id.patch` | added | +180/-0 |
+
+## 7. 后续记录模板（每次代码提交同步更新）
+
+### YYYY-MM-DD / 变更编号 / 简短标题
+- Base: 完整父提交 SHA；关联需求或缺陷；目标板和 Provider；固定上游版本。
+- Root cause: 证据及定位（文件/函数/行/协议字段）；未经证实的假设单独标注。
+- Changes: 精确文件路径、补丁编号、修改前后行为、依赖及影响范围（含原厂 98K）。
+- Verification: 实际命令/方法、结果、日志或 Actions 链接；未运行的项目明确列出。
+- Rollback: 回退范围和顺序、配置/固件配对要求、已知副作用。
+- Status: draft / static-checked / build-passed / hardware-validated / blocked；每个 Provider 独立记录。
+- Commit: 本记录随代码同一提交保存，完整 SHA 由 Git 历史提供（避免提交自引用）；下一阶段可补上对应链接。
