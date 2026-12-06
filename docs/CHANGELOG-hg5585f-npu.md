@@ -162,3 +162,12 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Rollback: 单独回退 S10 提交（含补丁 002、缓存 r2、manifest、包版本、CI 路径和文档）；恢复 r1 构建规则并重新生成固件，不能混用缓存，禁止强推。原厂 98K 仍为默认。
 - Status: static-checked（仅上述源码/模型检查）；实验 Provider 完整编译、缓存一致性、TDMA 多核锁、Fast Flag 运行中切换及实机尚待验证。原厂 98K 未重新编译。
 - Commit: 本记录与代码同一原子提交；以 Git 历史为准。
+
+### 2026-12-07 / S11 / TDMA 多核提交保护（r3）
+- Base: `c3e28272b092d3ea9899668f4159729ff9b39bbb`；上游 `8872070fc3859fe45b41af8acc72be2553ecce71`；HG5585F AN7581/MT7916，实验 Provider。
+- Root cause: `npu_tdma.c:685-745` AN7581 实现无生产者锁，BA mailbox 与 RX hart 可能竞争 sw_idx。上游另一 Kite 路径使用 mutex 0（565-566）；源代码锁占用审查未发现 AN7581 Kite 的其他明确使用者，10/11 已用于 Wi-Fi 队列。硬件锁语义仍待验证。
+- Changes: 新增 `package/firmware/airoha-en7581-mt7916-npu-firmware/patches-sirherobrine23/003-an7581-kite-tdma-serialize.patch`。先保存并清 MIE，检查锁 0 获取结果；获取后再读取 sw_idx，限制软/硬索引在 Ring 范围，所有持锁错误路径统一 unlock；加 fence 保护 DMA 描述符所有权、doorbell 和生产者索引，退出恢复原 MIE；避免锁内 printf。构建脚本、固件 Makefile、手动 CI 统一 r3、三补丁 manifest，PKG_RELEASE 9→10。原厂 98K 路径、DTB、Host 不改。
+- Verification: 从固定上游精确应用 001 中 npu_tdma.c 的 1 个 hunk，再按实际源码生成 003；002 只修改 npu_wifi_rx.c。静态控制流检查：4 个持锁错误跳转指向唯一 unlock，1 个获取失败跳过 unlock；无云编译。未运行 RV32 编译、实际锁争用、DMA、时延及实机测试。
+- Rollback: 成组 revert 本次 S11 提交，恢复 r2 三处构建路径、两补丁 manifest 及 Release 9；不得混用 r2/r3 BIN。保留手动 CI。
+- Status: static-checked（有限源码及控制流）；硬件锁与中断时延、BA 路径递归风险、缓存一致性仍待验证。锁竞争可能增加丢包，满环重试持锁可能增加延迟。原厂 98K 未重新编译。
+- Commit: 与代码同一提交，Git 历史提供完整 SHA。

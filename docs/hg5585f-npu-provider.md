@@ -182,3 +182,19 @@ cache checks the ordered two-patch SHA256 manifest. Existing r1 remains
 available for comparison, not a verified firmware. TDMA lock selection
 is still open: upstream queue mutexes already use IDs 10/11, and recursive
 acquisition may stall the bus; do not blindly reuse the vendor lock.
+
+## Local firmware hardening revision r3
+
+Patch 003 serializes AN7581 Kite TDMA submission using hardware mutex 0,
+following the upstream Kite HAS_HOT_TEXT path's mutex choice. Source audit
+found queue mutexes 10/11, BA 5/6, reorder 8/9, allocator 12/13, mailbox
+14 or 30, printf 15, SRAM 18 and buffer manager 28/29; no other active
+AN7581 Kite user of mutex 0 was identified. Hardware ownership behavior is
+not verified. Save and clear local MIE around the critical section to avoid
+mailbox interrupt reentry. A failed acquisition returns an error without
+unlocking; every acquired path releases before restoring MIE. Guard both
+ring indices and order descriptor fields, ownership and doorbell. Keep
+bounded existing full-ring retry; avoid printf locking inside the TDMA
+section. This may drop frames on contention and increase IRQ latency; the
+hardware lock semantics, ISR timing, BA call graph and performance remain
+validation gates. The r3 cache tracks the ordered three-patch manifest.

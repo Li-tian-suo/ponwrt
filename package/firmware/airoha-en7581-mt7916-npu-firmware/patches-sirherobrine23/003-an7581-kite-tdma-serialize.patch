@@ -1,0 +1,207 @@
+diff --git a/npu_tdma.c b/npu_tdma.c
+--- a/npu_tdma.c
++++ b/npu_tdma.c
+@@ -685,78 +685,125 @@
+-int __attribute__((noinline)) tdma_tx_submit(u32 token, u32 pkt_len,
+-					     u32 buf_addr, u32 band)
+-{
+-	u32 base = (band != 0) ? tdma_tx_ring1_base : tdma_tx_ring0_base;
+-	u32 sw_idx;
+-	u32 retries = 5;
+-	u32 hw_idx, free_slots, next;
+-	volatile u32 *desc;
+-#ifdef WIFI_KITE
+-	u32 start, off, write_len;
+-
+-	/* Validate the source extent, including Ethernet minimum padding,
+-	 * before touching packet memory or publishing a TDMA descriptor.
+-	 */
+-	if (band > 1 || token >= BUFID_POOL_ENTRIES || !pkt_len)
+-		return -1;
+-	start = wifi_pkt_va(token);
+-	if (buf_addr < start)
+-		return -1;
+-	off = buf_addr - start;
+-	write_len = pkt_len < 60 ? 60 : pkt_len;
+-	if (off >= 4096 || write_len > 4096 - off)
+-		return -1;
+-#endif
+-	sw_idx = tdma_tx_sw_idx[band];
+-	if (base == 0)
+-		return -1;
+-	while (1) {
+-		hw_idx = REG32(TDMA_TX_RING0_DMA_IDX + 16 * band);
+-		free_slots = (sw_idx < hw_idx) ? (hw_idx - sw_idx - 1)
+-					       : (TDMA_TX_LAST - sw_idx + hw_idx);
+-		if (free_slots > 9)
+-			break;
+-		{ volatile u32 i; for (i = 0; i < 300; i++) ; }
+-		if (tdma_tx_counting())
+-			(*(tdma_stats_base(band) + 63))++;
+-		if (--retries == 0) {
+-			NDBG_CNT(NC_TDMA_TX_FULL);
+-			NDBG_TRACE(NDBG_TDMA, band, sw_idx, hw_idx);
+-			if (tdma_tx_counting())
+-				(*(tdma_stats_base(band) + 64))++;
+-			return -1;
+-		}
+-	}
+-
+-	desc = (volatile u32 *)(base + 32 * sw_idx);
+-	if ((s32)desc[1] >= 0) {
+-		/* the engine has not handed the slot back */
+-		if (tdma_tx_counting())
+-			(*(tdma_stats_base(band) + 63))++;
+-		npu_printf("tdma tx (%d) full. cpu %d desc word %x\n",
+-			   band, sw_idx, desc[1]);
+-		return -1;
+-	}
+-	if (tdma_tx_counting())
+-		(*(tdma_stats_base(band) + 79))++;
+-	if (pkt_len < 60) {
+-		npu_memset((void *)(buf_addr + pkt_len), 0, 60 - pkt_len);
+-		pkt_len = 60;
+-	}
+-	next = (sw_idx >= TDMA_TX_LAST) ? 0 : sw_idx + 1;
+-
+-	desc[4] = 0x80000000 | (token << 14);
+-	desc[2] = (buf_addr & 0x3FFFFFFF) | 0x80000000;
+-	desc[1] = pkt_len & 0xFFFF;
+-#ifdef HAS_EAGLE_SYNC
+-	/* short wait for the id's rx refill */
+-	if (!eagle_synced(token)) {
+-		volatile u32 i;
+-
+-		for (i = 0; i < 1000; i++)
+-			;
+-	}
+-#endif
+-	REG32(TDMA_TX_RING0_IDX + 16 * band) = next;
+-	tdma_tx_sw_idx[band] = next;
+-	return 0;
+-}
++int __attribute__((noinline)) tdma_tx_submit(u32 token, u32 pkt_len,
++					     u32 buf_addr, u32 band)
++{
++	u32 base = (band != 0) ? tdma_tx_ring1_base : tdma_tx_ring0_base;
++	u32 sw_idx;
++	u32 retries = 5;
++	u32 hw_idx, free_slots, next;
++	volatile u32 *desc;
++#ifdef WIFI_KITE
++	u32 start, off, write_len;
++	u32 irq_flags, lock[2] = { 0, 0 };
++	int ret = -1;
++
++	/* Validate the source extent, including Ethernet minimum padding,
++	 * before touching packet memory or publishing a TDMA descriptor.
++	 */
++	if (band > 1 || token >= BUFID_POOL_ENTRIES || !pkt_len)
++		return -1;
++	start = wifi_pkt_va(token);
++	if (buf_addr < start)
++		return -1;
++	off = buf_addr - start;
++	write_len = pkt_len < 60 ? 60 : pkt_len;
++	if (off >= 4096 || write_len > 4096 - off)
++		return -1;
++#endif
++	if (base == 0)
++		return -1;
++#ifdef WIFI_KITE
++	/* A mailbox ISR can also submit BA frames. Prevent same-hart
++	 * re-entry while holding mutex 0 (used by upstream Kite TDMA).
++	 */
++	__asm__ __volatile__("csrrc %0, mstatus, %1"
++			     : "=r"(irq_flags) : "r"(8u) : "memory");
++	if (hw_mutex_lock(lock))
++		goto restore_irq;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++#endif
++	sw_idx = tdma_tx_sw_idx[band];
++#ifdef WIFI_KITE
++	if (sw_idx > TDMA_TX_LAST)
++		goto unlock;
++#endif
++	while (1) {
++		hw_idx = REG32(TDMA_TX_RING0_DMA_IDX + 16 * band);
++#ifdef WIFI_KITE
++		if (hw_idx > TDMA_TX_LAST)
++			goto unlock;
++#endif
++		free_slots = (sw_idx < hw_idx) ? (hw_idx - sw_idx - 1)
++					       : (TDMA_TX_LAST - sw_idx + hw_idx);
++		if (free_slots > 9)
++			break;
++		{ volatile u32 i; for (i = 0; i < 300; i++) ; }
++		if (tdma_tx_counting())
++			(*(tdma_stats_base(band) + 63))++;
++		if (--retries == 0) {
++			NDBG_CNT(NC_TDMA_TX_FULL);
++			NDBG_TRACE(NDBG_TDMA, band, sw_idx, hw_idx);
++			if (tdma_tx_counting())
++				(*(tdma_stats_base(band) + 64))++;
++#ifdef WIFI_KITE
++			goto unlock;
++#else
++			return -1;
++#endif
++		}
++	}
++
++	desc = (volatile u32 *)(base + 32 * sw_idx);
++	if ((s32)desc[1] >= 0) {
++		/* the engine has not handed the slot back */
++		if (tdma_tx_counting())
++			(*(tdma_stats_base(band) + 63))++;
++#ifdef WIFI_KITE
++		/* Avoid taking the printf mutex while holding the TDMA lock. */
++		goto unlock;
++#else
++		npu_printf("tdma tx (%d) full. cpu %d desc word %x\n",
++			   band, sw_idx, desc[1]);
++		return -1;
++#endif
++	}
++	if (tdma_tx_counting())
++		(*(tdma_stats_base(band) + 79))++;
++	if (pkt_len < 60) {
++		npu_memset((void *)(buf_addr + pkt_len), 0, 60 - pkt_len);
++		pkt_len = 60;
++	}
++	next = (sw_idx >= TDMA_TX_LAST) ? 0 : sw_idx + 1;
++
++	desc[4] = 0x80000000 | (token << 14);
++	desc[2] = (buf_addr & 0x3FFFFFFF) | 0x80000000;
++#ifdef WIFI_KITE
++	/* Publish buffer address and token before giving ownership to DMA. */
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++#endif
++	desc[1] = pkt_len & 0xFFFF;
++#ifdef HAS_EAGLE_SYNC
++	/* short wait for the id's rx refill */
++	if (!eagle_synced(token)) {
++		volatile u32 i;
++
++		for (i = 0; i < 1000; i++)
++			;
++	}
++#endif
++#ifdef WIFI_KITE
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++#endif
++	REG32(TDMA_TX_RING0_IDX + 16 * band) = next;
++	tdma_tx_sw_idx[band] = next;
++#ifdef WIFI_KITE
++	ret = 0;
++unlock:
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	hw_mutex_unlock(lock);
++restore_irq:
++	if (irq_flags & 8u)
++		__asm__ __volatile__("csrsi mstatus, 8" ::: "memory");
++	return ret;
++#else
++	return 0;
++#endif
++}
