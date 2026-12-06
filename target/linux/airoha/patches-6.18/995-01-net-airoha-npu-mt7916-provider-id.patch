@@ -1,0 +1,118 @@
+From: PonWrt <build@localhost>
+Subject: [PATCH] net: airoha: select MT7916 NPU host ABI from firmware package
+
+Keep the HG5585F board DT compatible with the existing vendor-98K default,
+but let the selected firmware package provide an explicit provider marker.
+The NPU platform driver reads that marker before booting the firmware and
+publishes a separate Kite identity to the MT76 host driver.
+
+The Kite SET_WAIT table has 31 entries (0..30), where command 30 is
+ARHT_CHIP_INFO, not the Linux driver's HWNAT_INIT. Its GET_WAIT table has
+10 entries (0..9), so GET_WAIT_NPU_VERSION (10) is unavailable. Avoid the
+Kite-incompatible TX_BUF_CHECK_ADDR command 32 as well.
+
+A missing marker preserves the legacy DT-selected 98K behavior. Unknown
+markers fail probe rather than silently selecting the wrong host ABI.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -577,3 +577,3 @@
+-	if (!npu->mt7916_rx_only &&
++	if (!npu->mt7916_rx_only && !npu->mt7916_kite &&
+ 	    of_property_match_string(npu->dev->of_node, "memory-region-names",
+ 				     "tx-bufid") >= 0) {
+@@ -596,3 +596,3 @@
+-	if (!npu->mt7916_rx_only &&
++	if (!npu->mt7916_rx_only && !npu->mt7916_kite &&
+ 	    of_property_match_string(npu->dev->of_node, "memory-region-names",
+ 				     "tx-pkt") >= 0) {
+@@ -614,5 +614,43 @@
+ 	npu->wlan_mem_initialized = true;
+ 	return 0;
+ }
+ 
++static int airoha_npu_mt7916_provider_init(struct airoha_npu *npu)
++{
++	const struct firmware *fw;
++	int err;
++
++	if (!of_property_read_bool(npu->dev->of_node, "airoha,npu-mt7916-rx"))
++		return 0;
++
++	npu->mt7916_rx_only = true;
++	err = request_firmware_direct(&fw,
++				      "airoha/en7581_MT7916_npu_provider",
++				      npu->dev);
++	if (err == -ENOENT)
++		return 0;
++	if (err)
++		return err;
++
++	if (fw->size == sizeof("vendor-98k") - 1 &&
++	    !memcmp(fw->data, "vendor-98k", sizeof("vendor-98k") - 1)) {
++		npu->mt7916_rx_only = true;
++	} else if (fw->size == sizeof("sirherobrine23") - 1 &&
++		   !memcmp(fw->data, "sirherobrine23",
++			   sizeof("sirherobrine23") - 1)) {
++		npu->mt7916_rx_only = false;
++		npu->mt7916_kite = true;
++	} else {
++		err = -EINVAL;
++	}
++
++	release_firmware(fw);
++	if (err)
++		return dev_err_probe(npu->dev, err,
++				     "invalid MT7916 NPU provider marker\n");
++
++	dev_info(npu->dev, "MT7916 NPU provider: %s\n",
++		 npu->mt7916_kite ? "Sirherobrine23/Kite" : "vendor 98K");
++	return 0;
++}
++
+ static u32 airoha_npu_wlan_queue_addr_get(struct airoha_npu *npu, int qid,
+@@ -873,6 +911,7 @@
+ 	if (err)
+ 		return err;
+ 
+-	npu->mt7916_rx_only =
+-		of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx");
++	err = airoha_npu_mt7916_provider_init(npu);
++	if (err)
++		return err;
+ 	if (npu->mt7916_rx_only) {
+ 		npu->hostadpt_desc =
+@@ -912,2 +950,4 @@
+ 			 &npu->hostadpt_desc_dma);
++	} else if (npu->mt7916_kite) {
++		dev_info(dev, "MT7916 Kite NPU booted\n");
+ 	} else if (!airoha_npu_wlan_msg_get(npu, 0,
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -223,2 +223,3 @@
+ 	bool mt7916_rx_only;
++	bool mt7916_kite;
+ 	bool wlan_mem_initialized;
+@@ -309,5 +310,10 @@
+ static inline bool airoha_npu_is_mt7916_rx_only(struct airoha_npu *npu)
+ {
+ 	return npu && npu->mt7916_rx_only;
+ }
++
++static inline bool airoha_npu_is_mt7916_kite(struct airoha_npu *npu)
++{
++	return npu && npu->mt7916_kite;
++}
+ #else
+@@ -368,5 +374,10 @@
+ static inline bool airoha_npu_is_mt7916_rx_only(struct airoha_npu *npu)
+ {
+ 	return false;
+ }
++
++static inline bool airoha_npu_is_mt7916_kite(struct airoha_npu *npu)
++{
++	return false;
++}
+ #endif
