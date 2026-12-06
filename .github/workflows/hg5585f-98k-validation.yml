@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - integration/enceka-offload-20261206
+      - master
 permissions:
   contents: read
 concurrency:
