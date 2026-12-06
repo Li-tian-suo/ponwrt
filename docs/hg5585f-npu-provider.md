@@ -42,6 +42,22 @@ it does not allocate the 98K persistent host-adaptor rings and the MT76
 driver follows the generic Kite descriptor/ring path. The provider marker
 does not change the firmware binaries themselves.
 
+
+## Provider-specific RX ring and dual-PCIe routing
+
+The Kite firmware hard-codes `KITE_RX_RING_LAST=1535` and initializes the
+PCIe consumer index to 1535. Its hardware RX ring therefore remains 1536
+entries. The vendor 98K firmware has a separate 768-entry maximum. The MT76
+DMA path now selects 768 only for 98K and retains 1536 for Kite and other
+generic NPU providers. This hardware RX ring is distinct from the 512-entry
+host-adaptor descriptor ring allocated by `mt7915_npu_init()`.
+
+The Kite firmware implements PCIe port types 2/3 for a dual-PCIe radio.
+On MT7916D, the host now selects port 2/3 and programs band 1 using the HIF2
+PCIe resource for Kite as well as 98K. This is necessary for the firmware's
+separate-band PCIe window mapping; it does not yet constitute a hardware
+validation of either route.
+
 ## Confirmed Kite mailbox ABI constraints
 
 At pinned upstream commit
