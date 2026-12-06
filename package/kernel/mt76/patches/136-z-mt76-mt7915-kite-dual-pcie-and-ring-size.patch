@@ -31,7 +31,7 @@ as well as 98K on MT7916D.
 -	if (is_98k && dev->hif2)
 +	if ((is_98k || mt7915_npu_is_kite(dev)) && dev->hif2)
  		priv->port = priv->port ? 3 : 2;
-@@ -742,1 +742,2 @@
+@@ -517,1 +517,2 @@
 -	if (mt7915_npu_is_98k(dev) && band == 1 && dev->hif2) {
 +	if ((mt7915_npu_is_98k(dev) || mt7915_npu_is_kite(dev)) &&
 +	    band == 1 && dev->hif2) {
