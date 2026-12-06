@@ -181,3 +181,13 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Rollback: 整组 revert S12（004–006、r4 缓存、六补丁 manifest、Release 11、CI 路径及文档），恢复 r3 并重建匹配固件；保留手动 CI，不混用缓存、不强推。
 - Status: static-checked（限以上检查）；未执行完整编译、硬件测试或刷机。
 - Commit: 与代码同一原子提交。
+
+### 2026-12-07 / S13 / 初始化事务、SRAM 与分片完整性（r5）
+- Base: `92d386bff9ceff856fefd4dd87813eb620370dc4`；上游 `8872070fc3859fe45b41af8acc72be2553ecce71`；HG5585F AN7581/MT7916，Sirherobrine23/ClankerNPU。
+- Root cause: npu_wifi_init.c 原 RX init 逐项分配并写描述符、重复初始化直接释放旧 ID；npu_wifi_kite.c SET_DESC 无条件返回 1；共享 Pipeline 每频段清零。npu_sram.c 容量检查使用 AND 且只验证起点、忽略锁返回。npu_wifi_fwd.c 分片只检查部分序号，不核对总长度，重试耗尽仍提交后续片；npu_wifi_rx.c 短描述符和长度下溢。
+- Changes: 007 `007-an7581-kite-rxd-init-transaction.patch`，全量预分配后发布，失败只尝试归还未发布 ID，持久 published 标志拒绝重复初始化，队列及计数器判空、SET_DESC 返回真实失败、Pipeline 初始化一次。008 `008-an7581-sram-allocation-bounds.patch`，锁返回、记录数与对齐末端检查。009 `009-an7581-kite-rx-chain-integrity.patch`，完整片数/序号/总长/片长/ID 检查，保留下一帧首片，重试耗尽停止后续提交，RX 短包与长度校验。脚本/包/手动 CI 同步 r5、九补丁 manifest，PKG_RELEASE 11→12；原厂 98K 不改。
+- Verification: 固定上游七个受影响文件应用相关前置 13 个 hunk，新补丁 007/008/009 分别 9/1/2 个 hunk，逐段唯一匹配、计数及修改后完整文本一致。JS 逻辑模型：1537 个 RX 分配结果（含全部失败位置及成功），9/9 SRAM 边界，10/10 分片用例。模型不等同真实 C 执行；未重新检查不受影响文件的全部前置补丁。无 RV32 编译/实机测试。
+- Risks/open: void buf_id_free 不能证明归还成功；SRAM 已分配块保留，失败后可重用但不能保证全部初始化路径安全。重复发布被拒绝、须整机重启。已提交的 Host 分片前缀无法撤回；DMA timeout/drain、完整 BA 链表锁、PPE 元数据、SRAM/链接容量及跨核一致性仍需验证。没有恢复自动 CI。
+- Rollback: 整组 revert S13（007–009、r5/九补丁 manifest、Release 12、手动 CI 路径、技术及变更日志）；恢复 r4 后重建匹配 pair，不混用缓存，不强推。
+- Status: static-checked（仅所述检查）；两套 Provider 完整构建与实机均未重新验证。
+- Commit: 与代码同一原子提交。

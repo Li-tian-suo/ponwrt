@@ -212,3 +212,20 @@ invalid/duplicate returns with a 700-byte bitmap. Failed lock acquisition
 retains ownership and can reduce available capacity. Hardware lock, cache,
 BSS and IRQ budget validation remain open. These patches target only the
 pinned AN7581 MT7916 build; r4 has a distinct six-patch cache manifest.
+
+## Local firmware hardening revision r5
+
+007 acquires all 1536 RX IDs per band before writing radio descriptors,
+returns only unpublished IDs on allocation failure, and rejects a second
+publication even if a later stop clears the init flag. Queue and counter
+allocation failures propagate through SET_DESC (0=failure, 1=success);
+shared Pipeline is initialized once and forwarding waits for RX init.
+The existing free API is void, so rollback is best effort if its mutex
+acquisition fails. Allocated SRAM blocks are retained for retry, not freed.
+008 validates SRAM table count and aligned allocation extent and checks
+mutex acquisition; existing address-type reuse remains possible at capacity.
+009 validates complete fragment chains and stops submitting later segments
+after an exhausted retry. It also rejects short RX metadata and payload
+length underflow. The host may already have received an incomplete prefix;
+verified DMA cancellation and all-or-nothing host publication remain open.
+R5 uses a nine-patch manifest and separate cache. No cloud build or flash.

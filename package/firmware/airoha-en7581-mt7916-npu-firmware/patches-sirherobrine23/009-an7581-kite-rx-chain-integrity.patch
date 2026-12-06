@@ -1,0 +1,204 @@
+diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
+--- a/npu_wifi_fwd.c
++++ b/npu_wifi_fwd.c
+@@ -263,105 +263,113 @@
+ 	return host_ring_submit(wifi_pkt_dma(*(u32 *)node),
+ 				*(u16 *)(node + 4), band, 0, 0,
+ 				*(u8 *)(node + 8) >> 2,
+ 				*(u16 *)(node + 6),
+ 				(*(u8 *)(node + 8) & 2) != 0, 0);
+ }
+ 
+ void rxnode_drain(u32 band)
+ {
+ 	u16 ridx, scan;
+ 	u32 base, node, flags, total, seg, next;
+ 	u32 tries = 0, count = 0, submit = 0;
++	u32 expected = 0, frame_len = 0, bytes = 0, frag, declared;
+ 	u32 cb = (band == 1);
+ 	u32 retry;
+ 
+ 	if (band == 0) {
+ 		ridx = rxnode_ridx_2g;
+ 		base = rxnode_base_2g;
+ 	} else {
+ 		ridx = rxnode_ridx_5g;
+ 		base = rxnode_base_5g;
+ 	}
+ 
+-	if (!(*(u8 *)(base + (u32)ridx * 12 + 8) & 1)) {
++	if (!base || !(*(volatile u8 *)(base + (u32)ridx * 12 + 8) & 1)) {
+ 		wifi_cnt_inc(cb, 152);
+ 		return;
+ 	}
+ 
+ 	/* find how many segments make the frame at ridx */
+ 	scan = ridx;
+ 	while (1) {
+ 		wifi_cnt_inc(cb, 156);
+ 		node = base + (u32)scan * 12;
+-		if (!(*(u8 *)(node + 8) & 1)) {
++		if (!(*(volatile u8 *)(node + 8) & 1)) {
+ 			if (++tries > wifi_retry_limit) {
+ 				wifi_cnt_inc(cb, 184);
+ 				goto process;
+ 			}
+ 			continue;
+ 		}
+ 
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		wifi_cnt_inc(cb, 160);
+ 		flags = *(volatile u8 *)(node + 8);
+ 		total = flags >> 5;
+ 		seg = (flags >> 2) & 7;
+-		next = (count + 1) & 0xFFFF;
+-
++		next = count + 1;
++		/* Do not consume the start of a subsequent frame. */
++		if (count && seg == 1)
++			goto process;
++		declared = *(u16 *)(node + 4);
++		frag = *(u16 *)(node + 6);
++		if (!count) {
++			expected = total;
++			frame_len = declared;
++		}
++		count = next;
++		if (total < 2 || total != expected || seg != next ||
++		    next > total || declared != frame_len ||
++		    !frag || frag > 3500 || frame_len >= 0x4000 ||
++		    bytes > frame_len || frag > frame_len - bytes ||
++		    *(u32 *)node >= BUFID_POOL_ENTRIES) {
++			wifi_cnt_inc(cb, 172);
++			goto process;
++		}
++		bytes += frag;
+ 		if (flags & 2) {
+-			/* last segment: submit only a complete frame */
+ 			wifi_cnt_inc(cb, 168);
+-			if (total == next && seg == next) {
++			if (next == total && bytes == frame_len) {
+ 				wifi_cnt_inc(cb, 164);
+ 				submit = 1;
+-			} else if (total == next) {
+-				wifi_cnt_inc(cb, 172);
+-			} else if (total == seg) {
+-				wifi_cnt_inc(cb, 176);
+-			} else {
+-				wifi_cnt_inc(cb, 172);
+-				wifi_cnt_inc(cb, 176);
+ 			}
+-			count = next;
+ 			goto process;
+ 		}
+-
+-		if (next >= total || seg != next) {
+-			/* Consume the malformed slot as well, so the queue advances. */
+-			count = next;
++		if (next >= total) {
+ 			wifi_cnt_inc(cb, 180);
+ 			goto process;
+ 		}
+-		count = next;
+ 		scan = ((scan + 1) != RXNODE_RING_SIZE) ? scan + 1 : 0;
+ 		if (tries > wifi_retry_limit) {
+ 			wifi_cnt_inc(cb, 184);
+ 			goto process;
+ 		}
+ 	}
+ 
+ process:
+ 	/* hand the frame to the host, or drop its segments */
+ 	while (count != 0) {
+ 		node = base + (u32)ridx * 12;
+ 		if (submit) {
+ 			if (rxnode_submit(node, band) != 0) {
+ 				wifi_cnt_inc(cb, 136);
+ 				for (retry = wifi_retry_limit; retry; retry--) {
+ 					if (rxnode_submit(node, band) == 0) {
+ 						wifi_cnt_inc(cb, 188);
+ 						break;
+ 					}
+ 				}
++				if (!retry)
++					submit = 0;
+ 			} else {
+ 				wifi_cnt_inc(cb, 0xBC);
+ 			}
+ 		}
+ 
+ 		ridx = ((ridx + 1) != RXNODE_RING_SIZE) ? ridx + 1 : 0;
+ 		buf_id_free(0, band, *(u32 *)node);
+ 		count--;
+ 		*(u32 *)node = (u32)-1;
+ 		*(u32 *)(node + 4) = 0;
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		*(volatile u8 *)(node + 8) = 0;
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -78,49 +78,56 @@
+ 		wifi_u64_add(&npu_rx_pkts_entry[dir][wcid * 2], 1);
+ 		wifi_u64_add(&npu_rx_bytes_entry[dir][wcid * 2], bytes);
+ 	}
+ }
+ 
+ /* ================================================================
+  * Rx descriptor parser
+  * ================================================================ */
+ 
+ /* -1: untranslated, errored or non-QoS data frames go to the host */
+ static NPU_HOT NPU_INLINE int kite_rx_parse(u32 buf_id, struct kite_node *n, u32 len, u32 band)
+ {
+-	u32 buf = wifi_pkt_va(buf_id);
+-	u32 w1 = *(u32 *)(buf + 4);
+-	u32 w2 = *(u32 *)(buf + 8);
+-	u32 raw = w2 & 0x3F;
+-	u32 bss = ((w2 & 0x30) ? raw - 16 : raw) & 0xFF;
+-	u32 wcid = w1 & 0xFF;
++	u32 buf, w1, w2, raw, bss, wcid;
+ 	u32 hdr, pay, fc;
+ 
++	if (buf_id >= BUFID_POOL_ENTRIES || band > 1 || len < 34 ||
++	    len > KITE_RX_BUF_LEN)
++		return -1;
++	buf = wifi_pkt_va(buf_id);
++	w1 = *(u32 *)(buf + 4);
++	w2 = *(u32 *)(buf + 8);
++	raw = w2 & 0x3F;
++	bss = ((w2 & 0x30) ? raw - 16 : raw) & 0xFF;
++	wcid = w1 & 0xFF;
++
+ 	if (!(w1 & 0x4000)) {
+-		pay = (len - 18 - 24) & 0xFFFF;
++		pay = len > 42 ? len - 42 : 0;
+ 		wifi_cnt_inc(band, (w2 & 0x32000000) ? 76 : 84);
+ 		kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 		return -1;
+ 	}
+ 
+ 	hdr = 40;
+ 	if (w1 & 0x800)
+ 		hdr += 16;
+ 	if (w1 & 0x1000)
+ 		hdr += 8;
+ 	if (w1 & 0x2000)
+ 		hdr += 8;
+ 	if (w1 & 0x8000)
+ 		hdr += 72;
+-	pay = (len - 2 - hdr) & 0xFFFF;
++	if (len <= hdr + 2)
++		return -1;
++	pay = len - 2 - hdr;
+ 
+ 	if (w2 & 0x32000000) {
+ 		wifi_cnt_inc(band, 76);
+ 		kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 		return -1;
+ 	}
+ 
+ 	/* 802.11 frame control: data needs QoS and must not be 0xC0 */
+ 	fc = *(u16 *)(buf + 24);
+ 	if ((fc & 8) && (!(fc & 0x80) || (fc & 0xC0) == 0xC0)) {
+ 		kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 		return -1;
