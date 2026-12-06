@@ -1,14 +1,6 @@
 name: HG5585F CT 98K validation
 on:
   workflow_dispatch:
-    inputs:
-      npu_provider:
-        description: "NPU firmware provider (Sirherobrine23/ClankerNPU is experimental)"
-        type: choice
-        options:
-          - vendor-98k
-          - sirherobrine23
-        default: vendor-98k
   push:
     branches:
       - master
@@ -17,7 +9,6 @@ permissions:
 concurrency:
   group: hg5585f-98k-${{ github.ref }}
   cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -63,37 +54,17 @@ jobs:
           for f in packages luci routing telephony video pon_drivers pon_userspace; do
             printf '%s %s\n' "$f" "$(git -C "feeds/$f" rev-parse HEAD)"
           done > validation/feeds.lock
-      - name: Prepare Sirherobrine23/ClankerNPU firmware
-        if: inputs.npu_provider == 'sirherobrine23'
-        run: |
-          sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf
-          bash scripts/build-sirherobrine23-npu.sh
       - name: Configure HG5585F CT only
-        env:
-          NPU_PROVIDER: ${{ inputs.npu_provider || 'vendor-98k' }}
         run: |
           cp configs/hg5585f-98k-validation.config .config
-          if [ "$NPU_PROVIDER" = sirherobrine23 ]; then
-            sed -i '/^CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD=/d; /^CONFIG_AIROHA_MT7916_PIPELINE_ORDER=/d; /^CONFIG_AIROHA_MT7916_TDMA_ENQUEUE_LOCK=/d' .config
-            printf '%s\n' 'CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23=y' >> .config
-          else
-            printf '%s\n' 'CONFIG_AIROHA_MT7916_NPU_VENDOR_98K=y' >> .config
-          fi
           make defconfig
           grep -qx 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y' .config
           for p in kmod-mt7915e kmod-mt7916-firmware airoha-en7581-mt7916-npu-firmware kmod-airoha-xpon airoha-ponctl airoha-pond wpad-openssl; do
             grep -qx "CONFIG_PACKAGE_$p=y" .config
           done
-          if [ "$NPU_PROVIDER" = sirherobrine23 ]; then
-            grep -qx 'CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23=y' .config
-            ! grep -Eq '^CONFIG_AIROHA_MT7916_(TDMA_LENGTH_GUARD|PIPELINE_ORDER|TDMA_ENQUEUE_LOCK)=y' .config
-          else
-            grep -qx 'CONFIG_AIROHA_MT7916_NPU_VENDOR_98K=y' .config
-            for flag in TDMA_LENGTH_GUARD PIPELINE_ORDER TDMA_ENQUEUE_LOCK; do
-              grep -qx "CONFIG_AIROHA_MT7916_$flag=y" .config
-            done
-          fi
-          printf '%s\n' "$NPU_PROVIDER" > validation/npu-provider
+          for flag in TDMA_LENGTH_GUARD PIPELINE_ORDER TDMA_ENQUEUE_LOCK; do
+            grep -qx "CONFIG_AIROHA_MT7916_$flag=y" .config
+          done
           cp .config validation/config.buildinfo
           git rev-parse HEAD > validation/source.commit
           grep -E '^(CONFIG_PACKAGE_.*rust.*=|CONFIG_PACKAGE_rust=)' .config || true
@@ -118,7 +89,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hg5585f-ct-${{ inputs.npu_provider || 'vendor-98k' }}-validation
+          name: hg5585f-ct-98k-validation
           path: validation/
           if-no-files-found: warn
           retention-days: 7

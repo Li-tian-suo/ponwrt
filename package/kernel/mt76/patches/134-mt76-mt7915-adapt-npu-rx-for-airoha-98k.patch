@@ -1,9 +1,17 @@
 From: ZN515XG Port <dev@ponwrt.local>
-Subject: [PATCH] mt76: mt7915: adapt NPU RX offload for vendor Airoha 98K MT7916 firmware
+Subject: [PATCH] mt76: mt7915: support Airoha MT7916 NPU RX firmware providers
 
-Adapt mt7915/npu.c, dma.c, mac.c, main.c, mmio.c, pci.c, and mt7915.h for
-the vendor 98K Airoha EN7581 MT7916 RX-only NPU firmware
-(en7581_MT7916_npu_rv32.bin):
+Adapt the MT7915 host-adaptor RX path for two mutually exclusive
+Airoha EN7581 MT7916 firmware ABIs:
+
+- Vendor 98K RX-only firmware, selected by airoha,npu-mt7916-rx.
+- Sirherobrine23/ClankerNPU Kite firmware built with CLANKER=0, which
+  uses the upstream stock-host mailbox and RX datapath ABI.
+
+The existing generic Clanker Kite path remains enabled for the latter;
+98K-specific ring ownership, descriptor parsing and mailbox omissions
+remain gated by airoha,npu-mt7916-rx. This patch does not make the two
+firmware images interchangeable.
 
 1. Reuse the persistent 2 x 512 coherent hostadpt RX descriptor rings and
    packet buffers owned by airoha_npu_probe(). Allow clean module reload and

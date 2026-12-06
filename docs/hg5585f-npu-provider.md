@@ -26,3 +26,29 @@ Do not publish alternative binaries as a public release without checking rights.
 
 The validation workflow supports a manual provider input; push builds default
 to vendor 98K. No flash, register experiments or traffic tests are automated.
+
+
+## Host-side compatibility audit (pinned upstream)
+
+Sirherobrine23/ClankerNPU builds AN7581 + MT7916 as the Kite datapath.
+Its firmware exposes SET_WAIT slots 0..23 and 29..30; slot 4 programs
+BA window state, slot 5 selects the driver model, slot 10 programs BAR
+information, and slot 1 initializes the per-band RX ring. The host-side
+mt76 patch already contains the generic Kite mailbox, BA/BAR and NPU RX
+handling, while the separate 98K branches are gated by the DT property
+`airoha,npu-mt7916-rx`. The experimental image must be built with
+`CLANKER=0`; `CLANKER=1` changes behavior for Clanker-specific host drivers
+and is not selected here.
+
+The source Makefile names the AN7581 outputs `an7581_mt7916_npu_rv32.bin`
+and `an7581_mt7916_npu_data.bin`. The OpenWrt preparation script renames
+them to the device firmware names only after both outputs exist, then
+records the pinned source commit and SHA256 sums. This name mapping is
+intentional; it does not alter either binary.
+
+Still unverified: runtime mailbox success, NPU boot signature, descriptor
+ownership/length semantics, DMA reachability, BA reorder, BAR handling,
+PPE return behavior and PPE flow learning on HG5585F CT. Do not enable
+this image for a flash test until the selected-provider image builds and
+these checks have a reviewable log. No register writes, EEPROM writes,
+flash operations or traffic tests are part of CI.

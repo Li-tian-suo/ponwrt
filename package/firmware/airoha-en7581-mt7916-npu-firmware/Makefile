@@ -1,16 +1,9 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-en7581-mt7916-npu-firmware
-PKG_RELEASE:=6
+PKG_RELEASE:=5
 
-NPU_ALT_REV:=8872070fc3859fe45b41af8acc72be2553ecce71
-NPU_ALT_DIR:=$(DL_DIR)/sirherobrine23-clankernpu-$(NPU_ALT_REV)-an7581-mt7916
-PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_NPU_VENDOR_98K CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23
-ifeq ($(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),y)
-  PKG_FILE_DEPENDS+=$(wildcard $(NPU_ALT_DIR)/*)
-endif
-
-PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD
+PKG_CONFIG_DEPENDS:=CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD
 PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_PIPELINE_ORDER
 PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_TDMA_ENQUEUE_LOCK
 
@@ -24,25 +17,13 @@ define Package/airoha-en7581-mt7916-npu-firmware
 endef
 
 define Package/airoha-en7581-mt7916-npu-firmware/description
-  Select the vendor 98K firmware or experimental Sirherobrine23/ClankerNPU
-  for EN7581 MT7916 WiFi RX hardware offload.
+  Vendor 98K Airoha EN7581 NPU RV32 firmware (npu_rv32.bin + npu_data.bin)
+  for MT7916 WiFi RX hardware offload.
 endef
 
 define Package/airoha-en7581-mt7916-npu-firmware/config
-	choice
-		prompt "EN7581 MT7916 NPU firmware provider"
-		default AIROHA_MT7916_NPU_VENDOR_98K
-		config AIROHA_MT7916_NPU_VENDOR_98K
-			bool "Vendor 98K (default)"
-		config AIROHA_MT7916_NPU_SIRHEROBRINE23
-			bool "Sirherobrine23/ClankerNPU (experimental)"
-			help
-			  Run bash scripts/build-sirherobrine23-npu.sh before building.
-			  Host ABI and hardware validation are still required.
-	endchoice
 	config AIROHA_MT7916_TDMA_LENGTH_GUARD
 		bool "Reject invalid MT7916 NPU TDMA packet lengths"
-		depends on AIROHA_MT7916_NPU_VENDOR_98K
 		default y
 		help
 		  Drop packets whose RX length is at most the parsed header length
@@ -67,18 +48,6 @@ define Package/airoha-en7581-mt7916-npu-firmware/config
 		  occupies reserved instruction memory above the per-core stacks.
 endef
 
-ifeq ($(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),y)
-define Build/Compile
-	[ -f "$(NPU_ALT_DIR)/SHA256SUMS" ] || { echo "Run bash scripts/build-sirherobrine23-npu.sh first" >&2; exit 1; }
-	grep -qx '$(NPU_ALT_REV)' "$(NPU_ALT_DIR)/source.commit"
-	(cd "$(NPU_ALT_DIR)" && sha256sum -c SHA256SUMS)
-	test -s "$(NPU_ALT_DIR)/en7581_mt7916_npu_rv32.bin"
-	test -s "$(NPU_ALT_DIR)/en7581_mt7916_npu_data.bin"
-	$(INSTALL_DIR) $(PKG_BUILD_DIR)/selected
-	$(INSTALL_DATA) "$(NPU_ALT_DIR)/en7581_mt7916_npu_rv32.bin" $(PKG_BUILD_DIR)/selected/en7581_MT7916_npu_rv32.bin
-	$(INSTALL_DATA) "$(NPU_ALT_DIR)/en7581_mt7916_npu_data.bin" $(PKG_BUILD_DIR)/selected/en7581_MT7916_npu_data.bin
-endef
-else
 define Build/Compile
 	$(if $(CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD),$(STAGING_DIR_HOST)/bin/python3 \
 		./tools/tdma_length_guard.py ./files/en7581_MT7916_npu_rv32.bin \
@@ -90,13 +59,12 @@ define Build/Compile
 		./tools/tdma_enqueue_lock.py $(PKG_BUILD_DIR)/en7581_MT7916_npu_rv32.bin \
 		$(PKG_BUILD_DIR)/en7581_MT7916_npu_rv32.bin)
 endef
-endif
 
 define Package/airoha-en7581-mt7916-npu-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/airoha
-	$(INSTALL_DATA) $(if $(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),$(PKG_BUILD_DIR)/selected,$(if $(CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD),$(PKG_BUILD_DIR),./files))/en7581_MT7916_npu_rv32.bin \
+	$(INSTALL_DATA) $(if $(CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD),$(PKG_BUILD_DIR),./files)/en7581_MT7916_npu_rv32.bin \
 		$(1)/lib/firmware/airoha/en7581_MT7916_npu_rv32.bin
-	$(INSTALL_DATA) $(if $(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),$(PKG_BUILD_DIR)/selected,./files)/en7581_MT7916_npu_data.bin \
+	$(INSTALL_DATA) ./files/en7581_MT7916_npu_data.bin \
 		$(1)/lib/firmware/airoha/en7581_MT7916_npu_data.bin
 endef
 
