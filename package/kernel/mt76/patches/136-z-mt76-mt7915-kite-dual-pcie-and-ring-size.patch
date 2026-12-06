@@ -27,7 +27,10 @@ as well as 98K on MT7916D.
  						MT_RXQ_RING_BASE(MT_RXQ_BAND1) +
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -483,2 +483,2 @@
+@@ -482,4 +482,4 @@
+-	/* The vendor mailbox uses P0 = 0 and P1 = 1, and 2/3 on dual-PCIe 98K. */
++	/* Single-PCIe uses ports 0/1; dual-PCIe MT7916D uses ports 2/3. */
+ 	priv->port = res.start == 0x1fa92000 || res.start == 0x1fc20000;
 -	if (is_98k && dev->hif2)
 +	if ((is_98k || mt7915_npu_is_kite(dev)) && dev->hif2)
  		priv->port = priv->port ? 3 : 2;
