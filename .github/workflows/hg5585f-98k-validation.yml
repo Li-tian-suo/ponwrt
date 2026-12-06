@@ -9,9 +9,6 @@ on:
           - vendor-98k
           - sirherobrine23
         default: vendor-98k
-  push:
-    branches:
-      - master
 permissions:
   contents: read
 concurrency:
