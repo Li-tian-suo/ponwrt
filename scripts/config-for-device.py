@@ -22,7 +22,7 @@ AN7581 = (
 
 AN7583 = (
     "airoha_an7583-evb-multievb nokia_xg-040g-mf nokia_xg-040g-mf-ubi "
-    "fiberhome_hg5580a fiberhome_hg5380a"
+    "fiberhome_hg5580a-ubi fiberhome_hg5380a-ubi"
 ).split()
 
 LINE = re.compile(

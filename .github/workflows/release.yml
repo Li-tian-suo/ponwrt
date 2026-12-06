@@ -41,8 +41,8 @@ on:
           - fiberhome_hg5585f-cu-usb-sfp
           - znxt_zn515xg-d
           - znxt_zn504xg-d
-          - fiberhome_hg5580a
-          - fiberhome_hg5380a
+          - fiberhome_hg5580a-ubi
+          - fiberhome_hg5380a-ubi
           - nokia_xg-040g-mf-ubi
       custom_device:
         description: >
@@ -169,7 +169,7 @@ jobs:
           if [ -n "$dev" ]; then
             # an7583 设备不能从 an7581 基底配置里选
             case "$dev" in
-              fiberhome_hg5580a|fiberhome_hg5380a|nokia_xg-040g-mf|nokia_xg-040g-mf-ubi|airoha_an7583-evb-multievb)
+              fiberhome_hg5580a-ubi|fiberhome_hg5380a-ubi|nokia_xg-040g-mf|nokia_xg-040g-mf-ubi|airoha_an7583-evb-multievb)
                 base_sub=an7583 ;;
               *)
                 base_sub=an7581 ;;
@@ -211,7 +211,10 @@ jobs:
         run: make download -j"$(nproc)"
 
       - name: Build ${{ matrix.target }}
-        run: make -j"$(nproc)" || { echo "::error::parallel build failed, rerunning single-threaded with V=sc for the real error"; make -j1 V=sc; }
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          make -j"$(nproc)" V=s 2>&1 | tee logs/build-console.log
 
       - name: On failure, dump target/linux build log tail
         if: failure()
@@ -222,7 +225,20 @@ jobs:
           f=$(find . -path ./dl -prune -o -name '*.log' -newermt '-30 minutes' -print 2>/dev/null | head -5)
           echo "candidate logs: $f"
           for x in $f; do echo "=== $x ==="; tail -80 "$x" || true; done
+          echo "=== Package selection errors ==="
+          grep -riE 'no such package|unable to select|Cannot satisfy|unsatisfied|conflict' logs/ 2>/dev/null | tail -30 || true
+          echo "=== Build log tail ==="
+          tail -100 logs/build-console.log 2>/dev/null || true
           dmesg 2>/dev/null | tail -5 || true
+
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-${{ matrix.target }}
+          path: logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Collect images ${{ matrix.target }}
         run: |

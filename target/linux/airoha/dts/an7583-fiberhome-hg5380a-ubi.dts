@@ -24,20 +24,14 @@
 #include "an7583.dtsi"
 
 / {
-	model = "FiberHome HG5380A";
-	compatible = "fiberhome,hg5380a", "airoha,an7583";
+	model = "FiberHome HG5380A (UBI)";
+	compatible = "fiberhome,hg5380a-ubi", "airoha,an7583", "airoha,en7583";
 
 	aliases {
 		serial0 = &uart1;
 	};
 
 	chosen {
-		/*
-		 * root= 指向 RootfsB(mtd5) 上的 squashfs。initramfs 镜像会
-		 * 忽略这两个参数（内核优先跑 initramfs 里的 /init），
-		 * 所以同一条 DTS 可以同时服务两种镜像。
-		 */
-		bootargs = "console=ttyS0,115200 earlycon swiotlb=noforce root=/dev/mtdblock6 rootfstype=squashfs rootwait";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -154,144 +148,6 @@
 &spi_nand {
 	status = "okay";
 
-	partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
-		partition@0 {
-			label = "bootloader";
-			reg = <0x0 0x280000>;
-			read-only;
-		};
-
-		partition@280000 {
-			label = "bootflag";
-			reg = <0x280000 0x80000>;
-		};
-
-		partition@300000 {
-			label = "KernelA";
-			reg = <0x300000 0x600000>;
-		};
-
-		partition@900000 {
-			label = "RootfsA";
-			reg = <0x900000 0x2800000>;
-		};
-
-		partition@3100000 {
-			label = "KernelB";
-			reg = <0x3100000 0x600000>;
-		};
-
-		partition@3700000 {
-			label = "RootfsB";
-			reg = <0x3700000 0x2800000>;
-		};
-
-		/*
-		 * 原厂 apps 占 104 MiB，OpenWrt 完全不用。切出前 32 MiB 保留
-		 * 原厂数据（万一要回滚），其余 72 MiB 给 overlay 用：
-		 * fstools 会按名字 "rootfs_data" 找到它并格式化成 ext4，
-		 * 这样 /etc/config、密码、安装的包都能持久保存。
-		 */
-		partition@5f00000 {
-			label = "apps";
-			reg = <0x5f00000 0x2000000>;
-		};
-
-		partition@7f00000 {
-			label = "rootfs_data";
-			reg = <0x7f00000 0x4800000>;
-		};
-
-		partition@c700000 {
-			label = "frameworka";
-			reg = <0xc700000 0x1000000>;
-		};
-
-		partition@d700000 {
-			label = "frameworkb";
-			reg = <0xd700000 0x1000000>;
-		};
-
-		/*
-		 * 原厂 factory 是 UBI 单卷 "fhdata"（UBIFS），里面是 UCI 配置：
-		 * factory_conf（brmac 等）、sysinfo_conf，以及光模块校准表。
-		 * 原厂脚本就是这么用的：
-		 *     uci -q -c /fhdata get factory_conf.pon_mode.value
-		 *     mount -t ubifs -o ro,sync ubi1_0 /fhdata
-		 *
-		 * 加 compatible = "linux,ubi" 让内核开机自动 attach，出现
-		 * /dev/ubi0 和卷设备，用户态即可只读挂载查看 MAC/SN/校准。
-		 * 分区保持 read-only：这里面的数据是这台机器唯一的一份。
-		 */
-		partition@e700000 {
-			label = "factory";
-			reg = <0xe700000 0x500000>;
-			read-only;
-			compatible = "linux,ubi";
-
-			volumes {
-				ubi_fhdata: ubi-volume-fhdata {
-					volname = "fhdata";
-				};
-			};
-		};
-
-		/*
-		 * BOSA 校准表存放区。0xEC00000 紧接 factory(0xe700000+0x500000)
-		 * 之后，属于 256 MiB flash 里未分配的 20 MiB，不与任何原厂分区
-		 * 重叠。整块 128 KiB 擦除，只写前 0x800 字节。
-		 */
-		partition@ec00000 {
-			label = "bosacal";
-			reg = <0xec00000 0x20000>;
-			compatible = "nvmem-cells";
-			#address-cells = <1>;
-			#size-cells = <1>;
-
-			bosa_calibration: calibration@0 {
-				reg = <0x0 0x800>;
-			};
-		};
-
-		/*
-		 * 出厂身份数据（从 factory 的 fhdata 卷里取出来的原值）：
-		 *
-		 *   0x00  base MAC       24:E3:A4:00:33:6C   (factory_conf.brmac)
-		 *   0x06  LAN/2.5G MAC   24:E3:A4:00:33:6D   (brmac+1，保证前三字节一致)
-		 *   0x0C  PON SN         46 48 54 54 C1 F0 BA 75  → "FHTT" (GponSN)
-		 *
-		 * 内核在 probe 阶段就能读到，所以 airoha_eth 的 FE 硬件转发
-		 * 不会再因为随机 MAC 而被关掉；xpon 也能直接拿到注册序列号。
-		 */
-		partition@ec20000 {
-			label = "identity";
-			reg = <0xec20000 0x20000>;
-			compatible = "nvmem-cells";
-			#address-cells = <1>;
-			#size-cells = <1>;
-
-			fh_base_mac: mac-address@0 {
-				reg = <0x0 0x6>;
-			};
-
-			fh_lan_mac: mac-address@6 {
-				reg = <0x6 0x6>;
-			};
-
-			fh_pon_serial: pon-serial@c {
-				reg = <0xc 0x8>;
-			};
-
-			/* factory_conf.ponmac，与原厂一致与 brmac 同值 */
-			fh_pon_mac: mac-address@14 {
-				reg = <0x14 0x6>;
-			};
-		};
-	};
 };
 
 &i2c0 {
@@ -616,3 +472,5 @@
 		};
 	};
 };
+
+#include "an7583-fiberhome-hg5x80a-ubi-parts.dtsi"

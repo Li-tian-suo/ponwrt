@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/* HG5380A/HG5580A: common UBI layout. Only ubi is managed; BL2 and
+ * vendor backup windows remain read-only. Requires matching UBI U-Boot.
+ */
+&spi_nand {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		partition@0 {
+			label = "bl2";
+			reg = <0x0 0x20000>;
+			read-only;
+		};
+
+		partition@20000 {
+			label = "ubi";
+			reg = <0x20000 0xe6e0000>;
+			compatible = "linux,ubi";
+
+			volumes {
+				/* optical calibration, FiberHome BDBOB container */
+				ubi-volume-bosa {
+					volname = "bosa";
+
+					nvmem-layout {
+						compatible = "fixed-layout";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						bosa_calibration: calibration@0 {
+							reg = <0x0 0x800>;
+						};
+					};
+				};
+
+				/* identity: base MAC, LAN MAC, PON SN, PON MAC */
+				ubi-volume-ri {
+					volname = "ri";
+
+					nvmem-layout {
+						compatible = "fixed-layout";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						fh_base_mac: mac-address@0 {
+							reg = <0x0 0x6>;
+						};
+
+						fh_lan_mac: mac-address@6 {
+							reg = <0x6 0x6>;
+						};
+
+						fh_pon_serial: pon-serial@c {
+							reg = <0xc 0x8>;
+						};
+
+						fh_pon_mac: mac-address@14 {
+							reg = <0x14 0x6>;
+						};
+					};
+				};
+
+				/* production FIT: kernel + fdt + rootfs; fitblk reads it */
+				ubi_fit: ubi-volume-fit {
+					volname = "fit";
+				};
+			};
+		};
+
+		/*
+		 * The vendor "factory" window is read-only and is NOT a UBI container on
+		 * this unit (it reads back as erased), so it must not carry
+		 * compatible = "linux,ubi": attaching it fails with -EROFS/-ENOSPC and
+		 * floods the log with ubi_io_sync_erase errors on every boot.
+		 */
+		partition@e700000 {
+			label = "factory";
+			reg = <0xe700000 0x500000>;
+			read-only;
+		};
+
+		partition@ec00000 {
+			label = "bosacal";
+			reg = <0xec00000 0x20000>;
+			read-only;
+		};
+
+		partition@ec20000 {
+			label = "identity";
+			reg = <0xec20000 0x20000>;
+			read-only;
+		};
+	};
+};
+
+/ {
+	chosen {
+		rootdisk = <&ubi_fit>;
+		bootargs = "console=ttyS0,115200 earlycon swiotlb=noforce rootwait";
+	};
+};

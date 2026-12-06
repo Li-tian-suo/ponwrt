@@ -60,30 +60,14 @@
 #include "an7583.dtsi"
 
 / {
-	model = "FiberHome HG5580A";
-	compatible = "fiberhome,hg5580a", "airoha,an7583";
+	model = "FiberHome HG5580A (UBI)";
+	compatible = "fiberhome,hg5580a-ubi", "airoha,an7583", "airoha,en7583";
 
 	aliases {
 		serial0 = &uart1;
 	};
 
 	chosen {
-		/*
-		 * RootfsB 上的 squashfs。initramfs 镜像会忽略这两个参数
-		 * （内核优先跑 initramfs 里的 /init），所以同一条 DTS 可以同时
-		 * 服务两种镜像。
-		 *
-		 * mtdblock 编号必须按本 DTS 的 partitions 子节点顺序数，不能照抄
-		 * 别的板子。实际顺序是：
-		 *   mtd0 bootloader  mtd1 bootflag   mtd2 KernelA   mtd3 RootfsA
-		 *   mtd4 KernelB     mtd5 RootfsB    mtd6 apps      mtd7 rootfs_data
-		 *   mtd8 frameworka  mtd9 frameworkb mtd10 factory
-		 *   mtd11 bosacal    mtd12 identity
-		 * 原先这里写的是 mtdblock6，那是 apps；改成 mtdblock5 指向 RootfsB。
-		 * 正常启动时 bargsenv 会按 rootfs_partition_name 覆盖本行，
-		 * 但覆盖失效时这个值就会真的被用上，所以必须是正确的。
-		 */
-		bootargs = "console=ttyS0,115200 earlycon swiotlb=noforce root=/dev/mtdblock5 rootfstype=squashfs rootwait";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -253,173 +237,6 @@
 &spi_nand {
 	status = "okay";
 
-	partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
-		partition@0 {
-			label = "bootloader";
-			reg = <0x0 0x280000>;
-			read-only;
-		};
-
-		partition@280000 {
-			label = "bootflag";
-			reg = <0x280000 0x80000>;
-		};
-
-		partition@300000 {
-			label = "KernelA";
-			reg = <0x300000 0x600000>;
-		};
-
-		partition@900000 {
-			label = "RootfsA";
-			reg = <0x900000 0x2800000>;
-		};
-
-		partition@3100000 {
-			label = "KernelB";
-			reg = <0x3100000 0x600000>;
-		};
-
-		partition@3700000 {
-			label = "RootfsB";
-			reg = <0x3700000 0x2800000>;
-		};
-
-		/*
-		 * 厂商在这里只声明了一个 apps 分区：
-		 *
-		 *   设备 mtd list: apps 0x5F00000 .. 0xC700000   104 MiB
-		 *
-		 * 我们把它切成两段，两段合起来正好等于厂商那一个分区
-		 * （起点 0x5F00000、终点 0xC700000 都吻合，合计 0x6800000）：
-		 *
-		 *   apps        0x5F00000 +0x2000000   32 MiB，留给厂商应用区
-		 *   rootfs_data 0x7F00000 +0x4800000   72 MiB，OpenWrt 的 overlay
-		 *
-		 * 切法本身是安全的，但要知道第二段里原本不是空的：实测它的开头
-		 * 就是 UBI EC 头（"UBI#"），72 MiB 全部非空，是厂商在那 104 MiB
-		 * 里放的 UBI 数据卷。已完整备份到 backup/rootfs_data.bin，并按
-		 * 每块设备的 CRC32 逐个偏移验证过（288 个偏移全部吻合）。
-		 *
-		 * fstools 是按分区名 "rootfs_data" 找 overlay 的，所以这里必须
-		 * 沿用这个名字；代价是首次启动格式化会覆盖上述厂商数据。
-		 * 要保留就得先从备份写回，再决定这一段的归属。
-		 */
-		partition@5f00000 {
-			label = "apps";
-			reg = <0x5f00000 0x2000000>;
-		};
-
-		partition@7f00000 {
-			label = "rootfs_data";
-			reg = <0x7f00000 0x4800000>;
-		};
-
-		partition@c700000 {
-			label = "frameworka";
-			reg = <0xc700000 0x1000000>;
-		};
-
-		partition@d700000 {
-			label = "frameworkb";
-			reg = <0xd700000 0x1000000>;
-		};
-
-		/*
-		 * 原厂 factory 是 UBI 容器：40 个 PEB，容量表里只有一个用户卷
-		 * "fhdata"（32 PEB = 4 MiB），里面是 UBIFS，共 11 个文件。
-		 *
-		 * 已在本机解出并确认的关键内容：
-		 *   table          2048 字节  BOSA 校准表（FiberHome BDBOB 容器）
-		 *   factory_conf   ManufacturerOUI / SerialNumber / UserPasswd / SSID
-		 *   sysinfo_conf   area_code / operators_code / 版本号
-		 *   led_gpio_conf  灯位映射
-		 *
-		 * 注意这个 UBI 用的是旧版卷表布局：vol_type=u8、upd_marker=u8、
-		 * name_len=be16，name 从记录 +16 开始，记录长 172 字节；卷表记录
-		 * 的校验和是 ~crc32(rec[:168])（不做最终取反）。按新版布局解析
-		 * 会得到乱码。
-		 *
-		 * 保持 read-only：这是整机唯一一份身份数据。
-		 */
-		partition@e700000 {
-			label = "factory";
-			reg = <0xe700000 0x500000>;
-			read-only;
-			compatible = "linux,ubi";
-
-			volumes {
-				ubi_fhdata: ubi-volume-fhdata {
-					volname = "fhdata";
-				};
-			};
-		};
-
-		/*
-		 * BOSA 校准表（FiberHome BDBOB 容器，2048 字节）。
-		 *
-		 * 本机实测该分区原本整块是 0xFF —— 厂商从没往这里拷过东西，
-		 * 而内核从这个 nvmem cell 读校准，不填就会读到 0xFF。
-		 * 内容已从 factory/fhdata 的 table 文件取出并写入本分区，
-		 * 写入后回读 crc32 = f1315e00，与 table 完全一致。
-		 *
-		 * table 里记录的模块型号是 ux3363。
-		 */
-		partition@ec00000 {
-			label = "bosacal";
-			reg = <0xec00000 0x20000>;
-			compatible = "nvmem-cells";
-			#address-cells = <1>;
-			#size-cells = <1>;
-
-			bosa_calibration: calibration@0 {
-				reg = <0x0 0x800>;
-			};
-		};
-
-		/*
-		 * 出厂身份数据。本机实测该分区同样是整块 0xFF（空的）。
-		 *
-		 * 偏移与长度沿用 HG5380A 的布局：
-		 *   +0x00 base MAC     +0x06 LAN/2.5G MAC
-		 *   +0x0C PON SN(8 字节，"FHTT"+4 字节)
-		 *   +0x14 PON MAC
-		 *
-		 * 但本机对应的取值来源是 factory/fhdata 里的 factory_conf：
-		 *   ManufacturerOUI = 24E3A4   （与实测 MAC 24-E3-A4-xx 一致）
-		 *   SerialNumber    = 3B83524E3A4B2DDDC
-		 * 这串序列号的格式与 HG5380A 的 "FHTT"+4 字节并不相同，
-		 * 映射关系还没确定，所以不能直接照抄 5380A 的写入逻辑。
-		 * 在此之前，identity 保持为空，MAC 由 base-files 另行处理。
-		 */
-		partition@ec20000 {
-			label = "identity";
-			reg = <0xec20000 0x20000>;
-			compatible = "nvmem-cells";
-			#address-cells = <1>;
-			#size-cells = <1>;
-
-			fh_base_mac: mac-address@0 {
-				reg = <0x0 0x6>;
-			};
-
-			fh_lan_mac: mac-address@6 {
-				reg = <0x6 0x6>;
-			};
-
-			fh_pon_serial: pon-serial@c {
-				reg = <0xc 0x8>;
-			};
-
-			fh_pon_mac: mac-address@14 {
-				reg = <0x14 0x6>;
-			};
-		};
-	};
 };
 
 &i2c0 {
@@ -662,3 +479,5 @@
 		};
 	};
 };
+
+#include "an7583-fiberhome-hg5x80a-ubi-parts.dtsi"

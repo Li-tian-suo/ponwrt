@@ -29,8 +29,8 @@ PonWrt 是一个用于研究和开发的开源光猫固件项目。
 | AN7581 | ZNXT ZN504XG-D | `znxt_zn504xg-d` | `reservearea` |
 | AN7581 | ZNXT ZN515XG-D | `znxt_zn515xg-d` | `reservearea` |
 | AN7583 | Nokia XG-040G-MF | `nokia_xg-040g-mf`、`nokia_xg-040g-mf-ubi` | `bosa`、`ri` |
-| AN7583 | FiberHome HG5380A | `fiberhome_hg5380a` | `factory`、`identity` |
-| AN7583 | FiberHome HG5580A | `fiberhome_hg5580a` | `factory`、`bosacal`、`identity` |
+| AN7583 | FiberHome HG5380A | `fiberhome_hg5380a-ubi` | `bosa`、`ri` |
+| AN7583 | FiberHome HG5580A | `fiberhome_hg5580a-ubi` | `bosa`、`ri` |
 
 ## 编译
 
@@ -167,6 +167,8 @@ CONFIG_PACKAGE_你的包名=y
 > 二进制文件（如 homebox 的主程序）直接放进包目录的 `files/` 子目录即可，构建系统会原样打包。
 
 ## 刷入
+
+HG5380A / HG5580A 仅生成 UBI FIT（`sysupgrade.itb`、`recovery.itb`），不再生成原厂 MTD `.bin`。必须先安装匹配本机的 UBI U-Boot、确认 `fip` / `ubootenv` / `ubootenv2` / `bosa` / `ri` 卷及原厂备份，禁止从原厂 MTD 系统强制升级。两款设备的校准及身份数据保留在 `bosa`、`ri` 卷，原厂尾部备份分区保持只读。
 
 使用 [AN758x-Stock2UBI](https://github.com/pbs05/an758x-stock2ubi) 备份原厂闪存并安装 UBI 布局。启动镜像和 Web 恢复界面由 [AN758x U-Boot](https://github.com/pbs05/uboot-an758x) 提供。
 
