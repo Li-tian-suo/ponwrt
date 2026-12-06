@@ -1,0 +1,37 @@
+From: PonWrt <build@localhost>
+Subject: [PATCH] mt76: mt7915: preserve Kite 1536-entry dual-PCIe RX rings
+
+The Kite firmware pins KITE_RX_RING_LAST to 1535 and initializes the PCIe
+RX consumer index to 1535, so its hardware RX ring is 1536 entries. The
+vendor 98K firmware has a separate 768-entry limit. Select the ring size
+by provider instead of applying the 98K limit to every NPU.
+
+The Kite firmware also implements PCIe port types 2/3 for a dual-PCIe
+radio. Use the HIF2 PCIe resource for band 1 and select port 2/3 for Kite
+as well as 98K on MT7916D.
+
+---
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -563,3 +563,4 @@
+ 			ret = mt7915_npu_rx_ring(dev, MT_RXQ_MAIN,
+-						MT7915_NPU_RX_RING_SIZE,
++						mt7915_npu_is_98k(dev) ? MT7915_NPU_RX_RING_SIZE :
++								 MT7915_RX_RING_SIZE,
+ 						MT_RXQ_RING_BASE(MT_RXQ_MAIN) +
+@@ -609,3 +610,4 @@
+ 			ret = mt7915_npu_rx_ring(dev, MT_RXQ_BAND1,
+-						MT7915_NPU_RX_RING_SIZE,
++						mt7915_npu_is_98k(dev) ? MT7915_NPU_RX_RING_SIZE :
++								 MT7915_RX_RING_SIZE,
+ 						MT_RXQ_RING_BASE(MT_RXQ_BAND1) +
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -483,3 +483,3 @@
+-	if (is_98k && dev->hif2)
++	if ((is_98k || mt7915_npu_is_kite(dev)) && dev->hif2)
+ 		priv->port = priv->port ? 3 : 2;
+@@ -742,1 +742,2 @@
+-	if (mt7915_npu_is_98k(dev) && band == 1 && dev->hif2) {
++	if ((mt7915_npu_is_98k(dev) || mt7915_npu_is_kite(dev)) &&
++	    band == 1 && dev->hif2) {
