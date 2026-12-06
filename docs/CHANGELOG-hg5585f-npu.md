@@ -191,3 +191,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Rollback: 整组 revert S13（007–009、r5/九补丁 manifest、Release 12、手动 CI 路径、技术及变更日志）；恢复 r4 后重建匹配 pair，不混用缓存，不强推。
 - Status: static-checked（仅所述检查）；两套 Provider 完整构建与实机均未重新验证。
 - Commit: 与代码同一原子提交。
+
+### 2026-12-07 / S14a / Reorder 节点池所有权（r6）
+- Base: `08a006a89085d2a5abe5d03875158dc1326b9623`；固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。
+- Changes: 010 使用共同 mutex 8、保存恢复 MIE、检查获取失败、内存屏障、主/次节点池独立 ownership bitmap、地址与索引边界、拒绝重复归还。显式返回 pool_type。同步 r6、十补丁 manifest、PKG_RELEASE 13、手动 CI 路径；原厂 98K 不改。
+- Verification: 上游源文件精确匹配新增 hunk；4 节点 ring 模型 1248 个状态、3264 次合法转移，无重复分配或合法归还被拒。004 的 BA hunk 在此段之后。未执行 RV32 编译、链接或实机验证。
+- Risks/open: 额外 bitmap 约 876 B（取决于实际池常量），锁失败保留节点，容量可能下降；需确认初始化仅一次、实际变量类型、IRQ/锁顺序及 BSS 余量。BA entry/BAR/timeout 原子性尚未修复。
+- Rollback: 整组 revert S14a，恢复 r5/九补丁 manifest/Release 12，重新生成匹配 firmware pair，不混用缓存。

@@ -229,3 +229,7 @@ after an exhausted retry. It also rejects short RX metadata and payload
 length underflow. The host may already have received an incomplete prefix;
 verified DMA cancellation and all-or-nothing host publication remain open.
 R5 uses a nine-patch manifest and separate cache. No cloud build or flash.
+
+## Local firmware hardening revision r6 (S14a)
+
+010 serializes primary and secondary reorder index rings using existing allocation mutex 8, masks local interrupts during acquisition and ownership updates, checks lock failure and bounds, tracks outstanding nodes with independent bitmaps and rejects duplicate returns. This assumes one-time pool initialization; failed returns retain ownership. BA entry transactions remain open. No full build or hardware validation.

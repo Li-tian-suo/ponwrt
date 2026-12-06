@@ -1,0 +1,174 @@
+diff --git a/npu_wifi_ba.c b/npu_wifi_ba.c
+--- a/npu_wifi_ba.c
++++ b/npu_wifi_ba.c
+@@ -15,60 +15,110 @@
+-#define REORDER_NODE_SIZE      36
+-
+-NPU_HOT void reorder_node_free(u16 node_idx, u8 node_type, u32 band)
+-{
+-	hw_mutex_lock(reorder_free_mutex);
+-
+-	if (node_type != 0) {
+-		*(u16 *)(reorder_pri_idx_pool + 2 * reorder_pri_ridx) = node_idx;
+-		reorder_pri_ridx++;
+-	} else {
+-		*(u16 *)(reorder_sec_idx_pool + 2 * reorder_sec_ridx) = node_idx;
+-		reorder_sec_ridx++;
+-	}
+-	wifi_cnt_inc(band, 212);
+-
+-	if (reorder_pri_ridx == REORDER_PRI_POOL_SIZE)
+-		reorder_pri_ridx = 0;
+-	if (reorder_sec_ridx == REORDER_SEC_POOL_SIZE)
+-		reorder_sec_ridx = 0;
+-
+-	hw_mutex_unlock(reorder_free_mutex);
+-}
+-
+-/* a node from the primary pool, else the secondary */
+-NPU_HOT u32 reorder_node_alloc(u32 band, u32 *pool_type, u16 *idx_out)
+-{
+-	u16 widx, next;
+-
+-	hw_mutex_lock(reorder_alloc_mutex);
+-
+-	widx = reorder_pri_widx;
+-	next = (widx == REORDER_PRI_POOL_SIZE - 1) ? 0 : widx + 1;
+-	if (reorder_pri_ridx != next) {
+-		reorder_pri_widx++;
+-		*idx_out = *(u16 *)(reorder_pri_idx_pool + 2 * widx);
+-		if (reorder_pri_widx == REORDER_PRI_POOL_SIZE)
+-			reorder_pri_widx = 0;
+-		wifi_cnt_inc(band, 220);
+-		hw_mutex_unlock(reorder_alloc_mutex);
+-		return ba_node_pool_base + REORDER_NODE_SIZE * (*idx_out);
+-	}
+-
+-	widx = reorder_sec_widx;
+-	next = (widx == REORDER_SEC_POOL_SIZE - 1) ? 0 : widx + 1;
+-	if (reorder_sec_ridx != next) {
+-		*pool_type = 0;
+-		reorder_sec_widx = widx + 1;
+-		*idx_out = *(u16 *)(reorder_sec_idx_pool + 2 * widx);
+-		if (reorder_sec_widx == REORDER_SEC_POOL_SIZE)
+-			reorder_sec_widx = 0;
+-		wifi_cnt_inc(band, 224);
+-		hw_mutex_unlock(reorder_alloc_mutex);
+-		return wifi_dram_ba_node_addr +
+-		       REORDER_NODE_SIZE * (*idx_out);
+-	}
+-
+-	wifi_cnt_inc(band, 216);
+-	hw_mutex_unlock(reorder_alloc_mutex);
+-	return 0;
+-}
++#define REORDER_NODE_SIZE      36
++
++/* The two index rings share one lock; ownership is independent per pool. */
++static u32 reorder_pri_owned[(REORDER_PRI_POOL_SIZE + 31) / 32];
++static u32 reorder_sec_owned[(REORDER_SEC_POOL_SIZE + 31) / 32];
++
++static NPU_HOT int reorder_pool_lock(u32 *flags)
++{
++	__asm__ __volatile__("csrrc %0, mstatus, %1"
++			     : "=r"(*flags) : "r"(8u) : "memory");
++	if (hw_mutex_lock(reorder_alloc_mutex)) {
++		if (*flags & 8u)
++			__asm__ __volatile__("csrsi mstatus, 8" ::: "memory");
++		return -1;
++	}
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	return 0;
++}
++
++static NPU_HOT void reorder_pool_unlock(u32 flags)
++{
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	hw_mutex_unlock(reorder_alloc_mutex);
++	if (flags & 8u)
++		__asm__ __volatile__("csrsi mstatus, 8" ::: "memory");
++}
++
++NPU_HOT void reorder_node_free(u16 node_idx, u8 node_type, u32 band)
++{
++	u32 flags, mask, base, size;
++	u32 *owned;
++	u16 *ridx, *widx;
++
++	if (band > 1 || node_type > 1)
++		return;
++	if (reorder_pool_lock(&flags))
++		return;
++	base = node_type ? reorder_pri_idx_pool : reorder_sec_idx_pool;
++	size = node_type ? REORDER_PRI_POOL_SIZE : REORDER_SEC_POOL_SIZE;
++	owned = node_type ? reorder_pri_owned : reorder_sec_owned;
++	ridx = node_type ? &reorder_pri_ridx : &reorder_sec_ridx;
++	widx = node_type ? &reorder_pri_widx : &reorder_sec_widx;
++	if (!base || node_idx >= size || *ridx >= size ||
++	    *widx >= size || *ridx == *widx)
++		goto out;
++	mask = 1u << (node_idx & 31);
++	if (!(owned[node_idx >> 5] & mask))
++		goto out;
++	*(volatile u16 *)(base + 2 * (u32)*ridx) = node_idx;
++	owned[node_idx >> 5] &= ~mask;
++	*ridx = (*ridx + 1 == size) ? 0 : *ridx + 1;
++	wifi_cnt_inc(band, 212);
++out:
++	reorder_pool_unlock(flags);
++}
++
++static NPU_HOT u32 reorder_pool_alloc(u32 base, u32 nodes, u32 size,
++				      u16 *widx, u16 ridx, u32 *owned,
++				      u16 *idx_out)
++{
++	u16 next, idx;
++	u32 mask;
++
++	if (!base || !nodes || *widx >= size || ridx >= size)
++		return 0;
++	next = (*widx + 1 == size) ? 0 : *widx + 1;
++	if (next == ridx)
++		return 0;
++	idx = *(volatile u16 *)(base + 2 * (u32)*widx);
++	*widx = next;
++	if (idx >= size)
++		return 0;
++	mask = 1u << (idx & 31);
++	if (owned[idx >> 5] & mask)
++		return 0;
++	owned[idx >> 5] |= mask;
++	*idx_out = idx;
++	return nodes + REORDER_NODE_SIZE * idx;
++}
++
++/* a node from the primary pool, else the secondary */
++NPU_HOT u32 reorder_node_alloc(u32 band, u32 *pool_type, u16 *idx_out)
++{
++	u32 flags, node;
++
++	if (band > 1 || !pool_type || !idx_out)
++		return 0;
++	if (reorder_pool_lock(&flags))
++		return 0;
++	node = reorder_pool_alloc(reorder_pri_idx_pool, ba_node_pool_base,
++				  REORDER_PRI_POOL_SIZE, &reorder_pri_widx,
++				  reorder_pri_ridx, reorder_pri_owned, idx_out);
++	if (node) {
++		*pool_type = 1;
++		wifi_cnt_inc(band, 220);
++	} else {
++		node = reorder_pool_alloc(reorder_sec_idx_pool,
++					  wifi_dram_ba_node_addr,
++					  REORDER_SEC_POOL_SIZE, &reorder_sec_widx,
++					  reorder_sec_ridx, reorder_sec_owned, idx_out);
++		if (node) {
++			*pool_type = 0;
++			wifi_cnt_inc(band, 224);
++		} else {
++			wifi_cnt_inc(band, 216);
++		}
++	}
++	reorder_pool_unlock(flags);
++	return node;
++}
