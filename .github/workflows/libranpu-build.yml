@@ -1,0 +1,39 @@
+name: LibrANPU experimental firmware
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/libranpu-build.yml'
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        soc: [an7581, an7583]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install RV32 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf python3-pyelftools
+      - name: Fetch pinned upstream
+        run: |
+          git clone https://github.com/ClankerConstruction/LibrANPU.git upstream
+          git -C upstream checkout --detach de94ab93fac2088e656be009ea13cbabed95ad7b
+      - name: Build firmware (upstream SoC defaults, debug disabled)
+        run: |
+          make -C upstream/firmware SOC=${{ matrix.soc }} PLAT=npu CONFIG_DBG=n BUILD_ID=de94ab93fac2088e656be009ea13cbabed95ad7b
+          mkdir -p output
+          cp upstream/firmware/build/${{ matrix.soc }}-npu/${{ matrix.soc }}-libranpu.bin output/
+          cp upstream/LICENSE output/
+          git -C upstream rev-parse HEAD > output/source.commit
+          (cd output && sha256sum *.bin > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libranpu-${{ matrix.soc }}-experimental
+          path: output/
+          if-no-files-found: error
