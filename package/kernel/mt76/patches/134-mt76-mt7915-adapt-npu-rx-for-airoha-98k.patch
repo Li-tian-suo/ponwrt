@@ -24,8 +24,9 @@ firmware images interchangeable.
    data RX interrupts are not unmasked on WED, use DRIVER_MODEL=2 with
    PCIe_Port_Type 2/3, and pass pci_resource_start(hif2_pdev, 0) + regs
    (0x201d8550) for band 1 WLAN_FUNC_SET_WAIT_PCIE_ADDR.
-3. Cap WFDMA RX ring size to 768 (98K hard limit 1..768), and skip out-of-ABI
-   WLAN_FUNC_SET_WAIT_HWNAT_INIT[30] and duplicate BA pool allocation.
+3. Cap the 98K WFDMA RX ring size to 768 (hard limit 1..768); Kite retains
+   its 1536-entry hardware RX ring. Skip the 98K-out-of-ABI HWNAT_INIT[30]
+   command and duplicate BA pool allocation.
 4. Keep 98K NPU RX BA reorder windows in sync with MT7916 hardware RX BA:
    program BA_WIN_SIZE on IEEE80211_AMPDU_RX_START even when ADDBA arrives
    before hostapd marks the station AUTHORIZED (while keeping PPE flow
