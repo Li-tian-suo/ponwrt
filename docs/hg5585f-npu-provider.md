@@ -153,3 +153,15 @@ flow_learning=unsupported rather than fake zero reason counters. The
 existing vendor 98K telemetry and intra-BSS eligibility are unchanged.
 This limitation concerns host-side learning from Kite RX metadata, not
 proof that all Ethernet PPE acceleration is disabled.
+
+## Local firmware hardening revision r1
+
+The pinned Sirherobrine23/ClankerNPU source is patched locally before the
+experimental firmware build. The AN7581 Kite BA-to-TDMA path rejects
+length underflow before narrowing to 16 bits. The AN7581 Kite TDMA
+submission validates band, buffer ID, nonzero length and the entire
+source extent (including Ethernet padding) within its 4096-byte buffer.
+The original 98K firmware is unaffected. The r1 cache directory separates
+these outputs from previous unpatched images, and the package verifies
+the source patch digest as well as the binary hashes. This is not a
+firmware compile or hardware validation. Cloud validation is manual only.

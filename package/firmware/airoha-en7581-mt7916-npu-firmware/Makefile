@@ -1,10 +1,11 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-en7581-mt7916-npu-firmware
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 
 NPU_ALT_REV:=8872070fc3859fe45b41af8acc72be2553ecce71
-NPU_ALT_DIR:=$(DL_DIR)/sirherobrine23-clankernpu-$(NPU_ALT_REV)-an7581-mt7916
+NPU_ALT_DIR:=$(DL_DIR)/sirherobrine23-clankernpu-$(NPU_ALT_REV)-an7581-mt7916-r1
+NPU_ALT_PATCH:=./patches-sirherobrine23/001-an7581-kite-tdma-length-bounds.patch
 PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_NPU_VENDOR_98K CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23
 
 ifeq ($(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),y)
@@ -77,6 +78,7 @@ ifeq ($(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),y)
 define Build/Compile
 	[ -f "$(NPU_ALT_DIR)/SHA256SUMS" ] || { echo "Run bash scripts/build-sirherobrine23-npu.sh first" >&2; exit 1; }
 	grep -qx '$(NPU_ALT_REV)' "$(NPU_ALT_DIR)/source.commit"
+	sha256sum "$(NPU_ALT_PATCH)" | cut -d ' ' -f 1 | cmp - "$(NPU_ALT_DIR)/source.patch.sha256"
 	(cd "$(NPU_ALT_DIR)" && sha256sum -c SHA256SUMS)
 	test -s "$(NPU_ALT_DIR)/en7581_mt7916_npu_rv32.bin"
 	test -s "$(NPU_ALT_DIR)/en7581_mt7916_npu_data.bin"
