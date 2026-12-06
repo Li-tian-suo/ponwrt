@@ -8,7 +8,9 @@ by provider instead of applying the 98K limit to every NPU.
 
 The Kite firmware also implements PCIe port types 2/3 for a dual-PCIe
 radio. Use the HIF2 PCIe resource for band 1 and select port 2/3 for Kite
-as well as 98K on MT7916D.
+as well as 98K on MT7916D. Use the local NPU pointer during probe, before
+publishing dev->npu. Kite also requires model 2 for MT7916 DBDC; model 3
+is not recognized by its DBDC scheduler.
 
 ---
 --- a/mt7915/dma.c
@@ -27,14 +29,20 @@ as well as 98K on MT7916D.
  						MT_RXQ_RING_BASE(MT_RXQ_BAND1) +
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -482,4 +482,4 @@
+@@ -473,3 +473,4 @@
+-	model = is_98k ? MT7916_NPU_98K_DRIVER_MODEL :
++	model = (is_98k || airoha_npu_is_mt7916_kite(npu)) ?
++		MT7916_NPU_98K_DRIVER_MODEL :
+ 		is_mt7916(&dev->mt76) ? AIROHA_NPU_WLAN_MT7916 :
+ 		    (dev->dbdc_support ? AIROHA_NPU_WLAN_MT7915_DBDC : AIROHA_NPU_WLAN_MT7915);
+@@ -482,4 +483,4 @@
 -	/* The vendor mailbox uses P0 = 0 and P1 = 1, and 2/3 on dual-PCIe 98K. */
 +	/* Single-PCIe uses ports 0/1; dual-PCIe MT7916D uses ports 2/3. */
  	priv->port = res.start == 0x1fa92000 || res.start == 0x1fc20000;
 -	if (is_98k && dev->hif2)
-+	if ((is_98k || mt7915_npu_is_kite(dev)) && dev->hif2)
++	if ((is_98k || airoha_npu_is_mt7916_kite(npu)) && dev->hif2)
  		priv->port = priv->port ? 3 : 2;
-@@ -517,1 +517,2 @@
+@@ -517,1 +518,2 @@
 -	if (mt7915_npu_is_98k(dev) && band == 1 && dev->hif2) {
 +	if ((mt7915_npu_is_98k(dev) || mt7915_npu_is_kite(dev)) &&
 +	    band == 1 && dev->hif2) {

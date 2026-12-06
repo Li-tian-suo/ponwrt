@@ -54,7 +54,10 @@ host-adaptor descriptor ring allocated by `mt7915_npu_init()`.
 
 The Kite firmware implements PCIe port types 2/3 for a dual-PCIe radio.
 On MT7916D, the host now selects port 2/3 and programs band 1 using the HIF2
-PCIe resource for Kite as well as 98K. This is necessary for the firmware's
+PCIe resource for Kite as well as 98K. Probe uses the local NPU pointer
+before publishing the MT76 private state. The Kite scheduler recognizes
+models 1 and 2 as DBDC; the MT7916D alternative therefore sends model 2,
+not the generic Linux MT7916 enum value 3. This is necessary for the firmware's
 separate-band PCIe window mapping; it does not yet constitute a hardware
 validation of either route.
 
@@ -92,7 +95,9 @@ HG5585F CT:
 - Recovery behavior after Wi-Fi driver reload or NPU restart
 
 Do not flash the experimental provider until both provider builds complete
-and the relevant logs have been reviewed. CI does not flash devices, write
+and the relevant logs have been reviewed. CI verifies the installed rootfs provider marker and both firmware files,
+records their SHA256 hashes, and byte-compares the alternative pair to the
+pinned build outputs. CI does not flash devices, write
 registers or EEPROM, or run traffic tests. The upstream ClankerNPU repository
 has no verified repository-wide redistribution license; this integration
 fetches the pinned source rather than vendoring it. Check redistribution

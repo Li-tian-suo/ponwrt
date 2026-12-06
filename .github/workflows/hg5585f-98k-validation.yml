@@ -107,15 +107,21 @@ jobs:
         run: |
           set -euo pipefail
           expected="$(cat validation/npu-provider)"
-          pkg="$(find bin/packages -type f -name 'airoha-en7581-mt7916-npu-firmware_*.ipk' -print -quit)"
-          test -n "$pkg"
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          ar p "$pkg" data.tar.gz | tar -xz -C "$tmp"
-          marker="$tmp/lib/firmware/airoha/en7581_MT7916_npu_provider"
-          test -f "$marker"
+          # Inspect the installed target rootfs, independent of IPK/APK format.
+          mapfile -t markers < <(find build_dir -type f -path '*/root-airoha/lib/firmware/airoha/en7581_MT7916_npu_provider')
+          test "${#markers[@]}" -eq 1
+          marker="${markers[0]}"
           actual="$(cat "$marker")"
           test "$actual" = "$expected"
+          fwdir="$(dirname "$marker")"
+          test -s "$fwdir/en7581_MT7916_npu_rv32.bin"
+          test -s "$fwdir/en7581_MT7916_npu_data.bin"
+          (cd "$fwdir" && sha256sum en7581_MT7916_npu_rv32.bin en7581_MT7916_npu_data.bin) > validation/npu-firmware.sha256
+          if [ "$expected" = sirherobrine23 ]; then
+            src="dl/sirherobrine23-clankernpu-8872070fc3859fe45b41af8acc72be2553ecce71-an7581-mt7916"
+            cmp "$fwdir/en7581_MT7916_npu_rv32.bin" "$src/en7581_mt7916_npu_rv32.bin"
+            cmp "$fwdir/en7581_MT7916_npu_data.bin" "$src/en7581_mt7916_npu_data.bin"
+          fi
           printf '%s\n' "$actual" > validation/npu-provider-marker
       - name: Collect images and hashes
         run: |
