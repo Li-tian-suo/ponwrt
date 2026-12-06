@@ -27,7 +27,7 @@ markers fail probe rather than silently selecting the wrong host ABI.
 +	if (!npu->mt7916_rx_only && !npu->mt7916_kite &&
  	    of_property_match_string(npu->dev->of_node, "memory-region-names",
  				     "tx-pkt") >= 0) {
-@@ -614,5 +614,43 @@
+@@ -614,5 +614,44 @@
  	npu->wlan_mem_initialized = true;
  	return 0;
  }
@@ -72,7 +72,7 @@ markers fail probe rather than silently selecting the wrong host ABI.
 +}
 +
  static u32 airoha_npu_wlan_queue_addr_get(struct airoha_npu *npu, int qid,
-@@ -873,6 +911,7 @@
+@@ -873,7 +912,8 @@
  	if (err)
  		return err;
  
@@ -83,7 +83,7 @@ markers fail probe rather than silently selecting the wrong host ABI.
 +		return err;
  	if (npu->mt7916_rx_only) {
  		npu->hostadpt_desc =
-@@ -912,2 +950,4 @@
+@@ -912,2 +952,4 @@
  			 &npu->hostadpt_desc_dma);
 +	} else if (npu->mt7916_kite) {
 +		dev_info(dev, "MT7916 Kite NPU booted\n");
