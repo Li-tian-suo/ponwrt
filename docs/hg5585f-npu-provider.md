@@ -198,3 +198,17 @@ bounded existing full-ring retry; avoid printf locking inside the TDMA
 section. This may drop frames on contention and increase IRQ latency; the
 hardware lock semantics, ISR timing, BA call graph and performance remain
 validation gates. The r3 cache tracks the ordered three-patch manifest.
+
+## Local firmware hardening revision r4
+
+004 bounds RX chain scanning to one ring, rejects zero/oversize fragments
+and unsupported counts, checks BA indexing and fixes two buffer leaks plus
+multi-RX DMA address selection. 005 snapshots metadata before ownership
+transfer, adds queue/descriptor fences, checks both host ring pointers and
+indices, validates source lengths and copies the current fragment rather
+than the whole frame. Malformed non-final fragment slots are consumed.
+006 serializes software-pool ownership under existing lock 28 and rejects
+invalid/duplicate returns with a 700-byte bitmap. Failed lock acquisition
+retains ownership and can reduce available capacity. Hardware lock, cache,
+BSS and IRQ budget validation remain open. These patches target only the
+pinned AN7581 MT7916 build; r4 has a distinct six-patch cache manifest.

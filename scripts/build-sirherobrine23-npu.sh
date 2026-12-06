@@ -6,12 +6,15 @@ rev=8872070fc3859fe45b41af8acc72be2553ecce71
 dl="${DL_DIR:-$root/dl}"
 mkdir -p "$dl"
 dl="$(cd "$dl" && pwd)"
-dest="$dl/sirherobrine23-clankernpu-$rev-an7581-mt7916-r3"
+dest="$dl/sirherobrine23-clankernpu-$rev-an7581-mt7916-r4"
 patchdir="$root/package/firmware/airoha-en7581-mt7916-npu-firmware/patches-sirherobrine23"
 patches=(
   001-an7581-kite-tdma-length-bounds.patch
   002-an7581-kite-pipeline-ownership.patch
   003-an7581-kite-tdma-serialize.patch
+  004-an7581-kite-rx-ba-bounds.patch
+  005-an7581-kite-host-queue-ownership.patch
+  006-an7581-kite-bufid-ownership.patch
 )
 cross="${CROSS:-riscv64-unknown-elf-}"
 command -v "${cross}gcc" >/dev/null || { echo "Install gcc-riscv64-unknown-elf and binutils-riscv64-unknown-elf" >&2; exit 1; }

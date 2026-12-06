@@ -171,3 +171,13 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Rollback: 成组 revert 本次 S11 提交，恢复 r2 三处构建路径、两补丁 manifest 及 Release 9；不得混用 r2/r3 BIN。保留手动 CI。
 - Status: static-checked（有限源码及控制流）；硬件锁与中断时延、BA 路径递归风险、缓存一致性仍待验证。锁竞争可能增加丢包，满环重试持锁可能增加延迟。原厂 98K 未重新编译。
 - Commit: 与代码同一提交，Git 历史提供完整 SHA。
+
+### 2026-12-07 / S12 / RX、Host 队列及 Buffer 所有权（r4）
+- Base: `236a10d0b02a7bd0cd1b732704baa7efb7d0f99c`；上游 `8872070fc3859fe45b41af8acc72be2553ecce71`；HG5585F AN7581/MT7916 实验 Provider。
+- Root cause: 上游 npu_wifi_rx.c 492–625 未限制 RX 整圈扫描，分片 count 截断、替换 buffer 入队失败泄漏、refill 使用 NPU VA；BA TID/BSS 可能越界，reorder 分配失败丢失 ID。npu_wifi_fwd.c 84–163 在发布后读已转移 buffer；异常非末片可能停留在同一槽。npu_hostadpt.c 32–51 只等待一个 ring；npu_tdma.c 859–891 无 ID 所有权检查。
+- Changes: 004 `004-an7581-kite-rx-ba-bounds.patch` RX/BA 边界及回收；005 `005-an7581-kite-host-queue-ownership.patch` Host 转发、发布屏障、ring 边界、真实复制长度；006 `006-an7581-kite-bufid-ownership.patch` 共享 mutex 28、MIE 与 ID bitmap；构建脚本/固件包/手动 CI 统一 r4 和六补丁 manifest，PKG_RELEASE 10→11。原厂 98K 路径不改。
+- Verification: 五个固定上游文件按序应用前置 5 个 hunk，新增 004/005/006 分别 9/6/2 个 hunk，均唯一精确匹配且完整文本回读一致。4-ID 软件池逻辑模型遍历 1248 个可达状态、3264 次合法转移及 5040 次拒绝非法/重复归还，无重复分配。前两次预提交分别因缩进及重复上下文中止、未写远端；本次使用实际源码及扩大上下文生成 diff。仅源码与模型检查，非 RV32 编译或实机。
+- Risks/open: 700 B 新 BSS 尚未验证链接余量；共享锁失败可能保留 ID 导致容量下降；真实锁/中断/缓存语义待验证。BA 并发、完整分片一致性、DMA timeout、RX 初始化部分失败及 SET_DESC ACK 传播仍需处理，PPE hash/CRSN 未接通。
+- Rollback: 整组 revert S12（004–006、r4 缓存、六补丁 manifest、Release 11、CI 路径及文档），恢复 r3 并重建匹配固件；保留手动 CI，不混用缓存、不强推。
+- Status: static-checked（限以上检查）；未执行完整编译、硬件测试或刷机。
+- Commit: 与代码同一原子提交。
