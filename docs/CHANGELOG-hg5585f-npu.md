@@ -254,3 +254,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Verification: 工作流文本检查仅 workflow_dispatch、matrix provider 用于配置/编译/缓存/上传；仍指向 r11；新 matrix 尚未运行。双 Provider feeds 分别获取，必须核对 feeds.lock 才可比较同依赖版本；并行 runner 可受配额限制。当前接口不支持 dispatch，新整包工作流未触发。
 - Gate: S17 standalone RV32 build-passed（仅上述 commit）；S18 两套整包构建待验证。仍不允许未经确认的刷机，尚无硬件通过证据或 PPE 流学习能力。
 - Rollback: revert 本提交移除 both 选项和记录；不改变已通过的 r11 固件源。
+
+### 2026-12-07 / S18a / 双 Provider 内核失败诊断
+- Base: `5194bcb519bf626985d84fe7ed23083043189d0c`。Actions run 47757020591，98K job 146422591054 于 14:21:58、Sirherobrine23/ClankerNPU r11 job 146422591496 于 14:10:53（UTC+8）均在 target/linux 启动约 9 秒后失败。日志只有 `ERROR: target/linux failed to build`；工具链完成，r11 独立 RV32 通过。两者均出现 Qt5/fwknopd 循环依赖，但继续通过配置、下载、工具链阶段。实际首个 kernel 错误未知。
+- Evidence: 从 gregkh/linux v6.18.60 两个 NPU 相关源文件出发，选定 13 个 platform patch 的 59 个 hunk 顺序文本匹配；994 的重复上下文在 502/525，按 header 位置选 GET 函数 525，后续 995 匹配。此为子集文本模拟，不是完整 GNU patch 或构建证据；不能认定根因。本地无法解析 github.com/cdn.kernel.org，不能取得完整内核 tarball。
+- Changes: 增加独立手动 kernel patch preflight：读取仓库 kernel version/hash、校验官方 tarball、按 OpenWrt overlay 与 backport/pending/hack/platform 顺序调用原 scripts/patch-kernel.sh，失败保存日志和 .rej。不安装交叉编译器、不构建 OpenWrt、不刷机。整包工作流的 make 增加 V=s，防止隐藏下一次首个错误。不改任何 NPU/内核补丁、r11/Release 18 或默认 Provider。
+- Verification: 对照 include/quilt.mk、include/target.mk、include/kernel.mk、rules.mk 的顺序及 CP flags。脚本/新 CI 尚未实际运行；GitHub 连接不支持新任务 dispatch，须手动运行诊断。若补丁 replay 通过，需继续真实 kernel config/build 的详细日志定位；不将 preflight 当作 kernel compile。
+- Rollback: revert 本诊断提交，移除诊断入口并恢复原构建日志级别。

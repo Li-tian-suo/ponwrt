@@ -111,7 +111,7 @@ jobs:
       - name: Build validation images
         run: |
           set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee validation/build.log
+          make -j"$(nproc)" V=s 2>&1 | tee validation/build.log
       - name: Verify selected NPU provider marker
         run: |
           set -euo pipefail

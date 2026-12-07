@@ -1,0 +1,30 @@
+name: HG5585F kernel patch preflight
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kernel-patches:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Replay Linux kernel patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p validation/kernel-preflight
+          bash -n scripts/check-hg5585f-kernel-patches.sh
+          bash scripts/check-hg5585f-kernel-patches.sh validation/kernel-preflight 2>&1 | tee validation/kernel-preflight/patch.log
+      - name: Upload patch diagnosis
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hg5585f-kernel-patch-preflight
+          path: validation/kernel-preflight/
+          if-no-files-found: warn
+          retention-days: 7

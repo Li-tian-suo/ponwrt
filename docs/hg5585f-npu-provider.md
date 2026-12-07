@@ -265,3 +265,7 @@ The first standalone RV32 run (47754015143) failed at `npu_tdma.c:685` before co
 ## RV32 build checkpoint and dual-provider image validation (S17b/S18)
 
 The standalone [RV32 run 47754268483](https://github.com/Li-tian-suo/ponwrt/actions/runs/47754268483) succeeded for r11 at `7c3eec3496633aad67c2812110537df084279a8e`: all fourteen patches applied with real Git, both firmware binaries passed checksum checks, and the ELF stack check passed. Linker usage: DRAM 50228 B / 2 MiB, SRAM 16900 B / 64 KiB (not the separate runtime SRAM allocator). Evidence is artifact 16031567852. The manual HG5585F CT image workflow now accepts `both` to run isolated vendor-98k and sirherobrine23 jobs; either provider can still be selected separately, and the default remains vendor-98k. Compare their recorded feeds.lock files before interpreting differences. The dual-image workflow has not yet run; no hardware validation is claimed.
+
+## Shared kernel failure diagnosis (S18a)
+
+Run 47757020591 failed at target/linux for both providers after successful toolchain builds. The quiet log does not expose the first kernel error. The manual HG5585F kernel patch preflight workflow checks the repository-pinned kernel tarball hash, overlays files and calls the existing patch-kernel.sh in the generic backport/pending/hack and Airoha platform order. It uploads logs and reject files and does not compile the toolchain, kernel or images. The next image build also uses V=s. No root cause is claimed until the actual reject or verbose compiler error is available.
