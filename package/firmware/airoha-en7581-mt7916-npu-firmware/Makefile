@@ -1,12 +1,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-en7581-mt7916-npu-firmware
-PKG_RELEASE:=13
+PKG_RELEASE:=14
 
 NPU_ALT_REV:=8872070fc3859fe45b41af8acc72be2553ecce71
-NPU_ALT_DIR:=$(DL_DIR)/sirherobrine23-clankernpu-$(NPU_ALT_REV)-an7581-mt7916-r6
+NPU_ALT_DIR:=$(DL_DIR)/sirherobrine23-clankernpu-$(NPU_ALT_REV)-an7581-mt7916-r7
 NPU_ALT_PATCH_DIR:=./patches-sirherobrine23
-NPU_ALT_PATCHES:=001-an7581-kite-tdma-length-bounds.patch 002-an7581-kite-pipeline-ownership.patch 003-an7581-kite-tdma-serialize.patch 004-an7581-kite-rx-ba-bounds.patch 005-an7581-kite-host-queue-ownership.patch 006-an7581-kite-bufid-ownership.patch 007-an7581-kite-rxd-init-transaction.patch 008-an7581-sram-allocation-bounds.patch 009-an7581-kite-rx-chain-integrity.patch 010-an7581-kite-reorder-pool-ownership.patch
+NPU_ALT_PATCHES:=001-an7581-kite-tdma-length-bounds.patch 002-an7581-kite-pipeline-ownership.patch 003-an7581-kite-tdma-serialize.patch 004-an7581-kite-rx-ba-bounds.patch 005-an7581-kite-host-queue-ownership.patch 006-an7581-kite-bufid-ownership.patch 007-an7581-kite-rxd-init-transaction.patch 008-an7581-sram-allocation-bounds.patch 009-an7581-kite-rx-chain-integrity.patch 010-an7581-kite-reorder-pool-ownership.patch 011-an7581-kite-ba-node-lifetime.patch
 PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_NPU_VENDOR_98K CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23
 
 ifeq ($(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),y)

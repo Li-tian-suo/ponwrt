@@ -233,3 +233,7 @@ R5 uses a nine-patch manifest and separate cache. No cloud build or flash.
 ## Local firmware hardening revision r6 (S14a)
 
 010 serializes primary and secondary reorder index rings using existing allocation mutex 8, masks local interrupts during acquisition and ownership updates, checks lock failure and bounds, tracks outstanding nodes with independent bitmaps and rejects duplicate returns. This assumes one-time pool initialization; failed returns retain ownership. BA entry transactions remain open. No full build or hardware validation.
+
+## Local firmware hardening revision r7 (S14b-1)
+
+011 clears an A-MSDU continuation reference before its MPDU node is returned, initializes the MSDU count on node reuse, prevents counter underflow, and falls back to the host for a zero reorder window. These are local lifetime fixes, not a complete BA transaction or concurrency fix. No full build or hardware validation.

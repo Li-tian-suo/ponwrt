@@ -198,3 +198,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Verification: 上游源文件精确匹配新增 hunk；4 节点 ring 模型 1248 个状态、3264 次合法转移，无重复分配或合法归还被拒。004 的 BA hunk 在此段之后。未执行 RV32 编译、链接或实机验证。
 - Risks/open: 额外 bitmap 约 876 B（取决于实际池常量），锁失败保留节点，容量可能下降；需确认初始化仅一次、实际变量类型、IRQ/锁顺序及 BSS 余量。BA entry/BAR/timeout 原子性尚未修复。
 - Rollback: 整组 revert S14a，恢复 r5/九补丁 manifest/Release 12，重新生成匹配 firmware pair，不混用缓存。
+
+### 2026-12-07 / S14b-1 / BA 节点生命周期（r7）
+- Base: `be363cb483cdc0f51a314ba7a7f769613f7b52cc`；固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。
+- Changes: 011 修复 MPDU 归还前残留 A-MSDU continuation 指针、重用节点未清零 MSDU count、计数下溢、零窗口滑动不前进。同步 r7、十一补丁 manifest、Release 14 和手动 CI 路径。原厂 98K 不改。
+- Verification: 相关两个上游文件按序精确重放 14 个前置 hunk，新增四个 hunk 完整文本回读一致；27 个计数/引用模型用例。未执行 C/RV32 编译或硬件测试。
+- Risks/open: 仅修复节点生命周期；BAR/Timeout/Reset/RX 完整事务锁尚未解决，当前加锁失败与并发风险仍存在。零窗口回 Host 不等于 BA 状态恢复。不要将 r7 视作硬件可用证明。
+- Rollback: 整组 revert 本提交，恢复 r6/十补丁 manifest/Release 13，重建匹配固件 pair。
