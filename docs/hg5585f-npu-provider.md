@@ -303,3 +303,7 @@ Patch 146 reports `host_mac_native:` and `host_mac_npu:` in the existing npu_rx 
 ## Kite r14 queue and pool observations (development branch)
 
 Patch 017 adds per-hart counters for software pool allocation lock failure, return lock failure, pool empty, piNode producer lock failure and piNode guard rejection. Slots 50..89 are five banks of eight hart-local u32 counters; slots 90..91 count Core 3 piNode Host Ring submit results. 145 prints aggregate `fw_queue_pool:` after NDBG header validation. Rejections include invalid queue base/index and occupied entries, not only full rings. Counters do not cover every drop and are non-atomic snapshots; a free-lock failure retains ownership under existing 006 behavior. No new recovery mechanism or register writes. Use matching r14 host and firmware only. Build and runtime unverified.
+
+## Kite non-data host bypass candidate (r15)
+
+Patch 018 uses the Group 4 frame-control field at byte 24 to reject non-data types from the normal BA classifier. Existing host fallback retains ownership until submission; all data predicate results and the no-BA test mode are unchanged. NDBG slots 92/93 are displayed as `fw_nondata: host_2g=... host_5g=...` and count this particular bypass, not all management frames or actual host delivery. The association root cause and 98K binary classifier parity have not been established. No compile or hardware validation yet.

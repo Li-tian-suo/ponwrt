@@ -7,7 +7,7 @@ write the firmware command mailbox, map additional memory, or change 98K.
 
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -1260,10 +1260,113 @@
+@@ -1260,10 +1260,128 @@
  	seq_printf(s, "provider: %s\n",
  		   airoha_npu_is_mt7916_kite(priv->npu) ?
  		   "Sirherobrine23/ClankerNPU" :
@@ -102,6 +102,21 @@ write the firmware command mailbox, map additional memory, or change 98K.
 +					seq_printf(s, " pinode_submit_ok=%u pinode_submit_fail=%u\n",
 +						   ok, fail);
 +				}
++			}
++			/* r15: normal classifier non-data host bypass events. */
++			{
++				unsigned int bypass2, bypass5;
++
++				err = regmap_read(priv->npu->regmap, 0x6bf0,
++						  &bypass2);
++				if (!err)
++					err = regmap_read(priv->npu->regmap, 0x6bf4,
++							  &bypass5);
++				if (err)
++					seq_printf(s, "fw_nondata: read_error=%d\n", err);
++				else
++					seq_printf(s, "fw_nondata: host_2g=%u host_5g=%u\n",
++						   bypass2, bypass5);
 +			}
 +			for (h = 0; h < hdr[3]; h++) {
 +				for (j = 0; j < ARRAY_SIZE(hart_off); j++) {

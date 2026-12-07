@@ -1,0 +1,40 @@
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -126,8 +126,18 @@
+ 		return -1;
+ 	}
+ 
+-	/* 802.11 frame control: data needs QoS and must not be 0xC0 */
+-	fc = *(u16 *)(buf + 24);
+-	if ((fc & 8) && (!(fc & 0x80) || (fc & 0xC0) == 0xC0)) {
++	/* Group 4 starts at byte 24 (MT_RXD6_FRAME_CONTROL).
++	 * Only data frames belong in the BA classifier. Management/control
++	 * frames must retain their buffer and take the normal host path.
++	 */
++	fc = *(u16 *)(buf + 24);
++#if defined(AN7581) && defined(MT7916)
++	if ((fc & 0x000c) != 0x0008) {
++		NDBG_CNT(band ? NC_KITE_NONDATA_HOST_5G :
++			 NC_KITE_NONDATA_HOST_2G);
++		return -1;
++	}
++#endif
++	if ((fc & 8) && (!(fc & 0x80) || (fc & 0xC0) == 0xC0)) {
+ 		kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 		return -1;
+diff --git a/npu_internal.h b/npu_internal.h
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -797,8 +797,9 @@
+ 	NC_KITE_ALLOC_LOCK_BASE = 50, NC_KITE_FREE_LOCK_BASE = 58,
+ 	NC_KITE_ALLOC_EMPTY_BASE = 66, NC_KITE_QUEUE_LOCK_BASE = 74,
+ 	NC_KITE_QUEUE_REJECT_BASE = 82,
+-	NC_KITE_PINODE_SUBMIT_OK = 90, NC_KITE_PINODE_SUBMIT_FAIL = 91,
+-	NC_MAX = 96,
++	NC_KITE_PINODE_SUBMIT_OK = 90, NC_KITE_PINODE_SUBMIT_FAIL = 91,
++	NC_KITE_NONDATA_HOST_2G = 92, NC_KITE_NONDATA_HOST_5G = 93,
++	NC_MAX = 96,
+ };
+ 
+ struct ndbg_hart {
