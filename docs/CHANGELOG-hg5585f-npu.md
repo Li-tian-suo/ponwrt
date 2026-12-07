@@ -219,3 +219,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Verification: 四个相关文件重放 15 个前置 hunk，3 个新 hunk 文本重放一致；35 个逻辑模型用例。未执行 C/RV32 编译或实机验证。
 - Risks/open: 假定 channel 3 唯一 core-3 消费者、启动时空闲、完成状态 W1C；需硬件验证。轮询预算非实测时间；超时后 Host RX 不能继续，隔离 ID 不自动回收，需完整复位（不是单独重启软件）。已发布分片前缀不能撤回。Host 初始化等待、完整生产者锁/IRQ 与 TDMA drain 尚待审查。
 - Rollback: 整组 revert 恢复 r8/十二补丁 manifest/Release 15，重建匹配 pair。
+
+### 2026-12-07 / S15b / TDMA 初始化及 Host queue 防护（r10）
+- Base: `c6764c99fc4eae40e357c1fefb30975006db23ba`；固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。
+- Changes: 014 拒绝空 TDMA ring 分配后继续设置 DMA，启用前 fence；提交检查 packet buffer base，TDMA/Host 统计地址检查；Host 整帧生产者保存恢复 MIE 避免 PPE ISR 同 hart 重入 mutex 10，检查 queue base/index、ready flag 和消费边界。同步 r10、十四补丁 manifest、Release 17；98K 不变。
+- Verification: 三文件精确重放 14 个相关前置 hunk、新增 3 个 hunk，文本一致。未执行 C/RV32 编译或硬件测试。
+- Risks/open: TDMA PPE return 的陈旧/重复事件仍不能凭 ID bitmap 证明代际所有权；不猜测硬件 drain/reset 或 FOE hash/CRSN。Host 初始等待保留以避免未经验证的启动时序回归；运行时 DMA 超时由 013 隔离。实际 IRQ/锁顺序、SRAM/BSS、ABI 与性能待编译和实机验证。
+- Rollback: 整组 revert，恢复 r9/十三补丁 manifest/Release 16 并重建匹配 pair。

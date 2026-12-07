@@ -245,3 +245,7 @@ R5 uses a nine-patch manifest and separate cache. No cloud build or flash.
 ## Local firmware hardening revision r9 (S15a)
 
 013 bounds AN7581/MT7916 synchronous host channel-3 polling and permanently poisons the channel on an unconfirmed completion. The current source ID is retained, no destination ready bit or host index is published, and the uncertain transfer is never retried. A full hardware reset is required before reuse. Later unstarted packets are dropped normally. Generic and asynchronous DMA paths are unchanged. Completion semantics, poll budget, single-consumer assumption, DMA reset and firmware compilation remain unverified.
+
+## Local firmware hardening revision r10 (S15b)
+
+014 rejects an unallocated TDMA ring, orders initialization before enable, checks the packet-buffer base and optional counter blocks, and protects whole-frame queue mutex 10 against same-hart PPE ISR re-entry. Producer/consumer queue indices and readiness accesses are guarded. No unverified DMA reset or PPE metadata mapping is added. Initial host handshake and hardware return generation semantics remain validation gates.
