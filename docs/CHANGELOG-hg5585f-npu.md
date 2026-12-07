@@ -287,3 +287,9 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Changes: 新增 mt76 145，仅 Kite provider 的现有 npu_rx 读取固定 header、40..45 DMA 计数和 hart loop/beat/last_mail/traps。校验 header 后读取，错误不伪造零，不读写 command mailbox，不增加映射，不改变 98K 分支。r12/Release 19/固件 manifest 不变。
 - Verification: 核对 144 后的 provider 段及 135 后续 context；42 个固定读偏移均对齐、在 4 KiB 内且不触及 command 区，无重复。尚未重建完整 mt76 树进行 GNU patch/编译；尚未实机确认 NDBG 可读、不同步快照及固件 SRAM 可见性。DMA 计数只适用于匹配 r12 固件，不是直接 poison flag。
 - Rollback: revert 本提交移除 145 与文档，保持 r12 固件计数及 98K 不变。未触发 CI 或刷机。
+
+### 2026-12-07 / S19c / 双频 RX 所有权与可见性（r13）
+- Base: `8d9179b985a7831ae5868f38fb4b9fb4de59aabc`；98K 实机双 RX 通道推进，Kite r11 Band0=0/Band1=52。此前 145 在固定 mt76 npu.c 重放 91/91 hunk。此次核对固定上游 npu_wifi_rx.c，Core 2 在等待 2.4G init 时缓存 model=0，可能在 model=2 的 DBDC Ring 发布后仍执行一次 RX，违反 Core 1/2 单消费者约定。此为源码风险，不是已验证硬件根因。尚无原厂二进制 RX doorbell 批次的可靠反汇编结论。
+- Changes: 016 每次读取 init 快照后重新读取 model；DBDC 立即退出 Core 2 的 2.4G RX，保留现有 Core 1 调度及 fast flag。RX DONE 后 acquire fence，进入 band RX 后 acquire fence；三个现有 CIDX doorbell 前加 fence、volatile 写，不改 1536 Ring/128 cadence。NDBG slots 46..49 为完成 RX 链及 CIDX 写次数（各 band）；145 增加 fw_rx 输出。r13/Release 20/16 firmware patches 与 build manifest、workflow 同步。98K 不变。
+- Verification: 固定上游 RX/header 重放 13 个相关前置 hunk、10 个新 hunk，输出逐字一致；145 旧上下文未变，新 hunk 行数 75；manifest 一致。未实际 Git apply、RV32 编译、硬件验证。模型假定发布 Ring 前设置 model，活跃期间不切换；fence 不代替硬件 cache coherency；frame 统计含无效完整链，kick 仅统计 RX 路径 CIDX 写，不等于 radio 硬件接受。原厂 RX 反汇编/活跃 model 切换 ABI 仍需审查。
+- Rollback: 原子 revert 本提交恢复 r12/Release 19/15 patches 及旧 145，保留 98K 正常基线。不触发 CI、不刷机。

@@ -1,0 +1,190 @@
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -598,8 +598,9 @@
+ 		w1 = *(volatile u32 *)(desc + 4);
+ 		if (!(w1 & 0x80000000))
+ 			return 0;
+-		wifi_cnt_inc(band, 8);
+-		w1 = *(volatile u32 *)(desc + 4);
++		/* DMA DONE is the producer's ownership publication. */
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		wifi_cnt_inc(band, 8);
+ 		frag = (w1 >> 16) & 0x3FFF;
+ 		if (!frag || frag > KITE_RX_BUF_LEN)
+ 			invalid = 1;
+@@ -621,12 +622,15 @@
+ /* 2.4G ring: one frame per call */
+ static void kite_rx_2g(void)
+ {
+-	u32 ridx = rxd_2g_cpu_idx;
+-	u32 ring = rxd_base_2g;
+-	u32 len, n, desc, next, done;
+-	s32 id, old = -1, r;
+-
+-	wifi_cnt_inc(0, 4);
++	u32 ridx, ring;
++	u32 len, n, desc, next, done;
++	s32 id, old = -1, r;
++
++	/* Pair with the ring initialization publication. */
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	ridx = rxd_2g_cpu_idx;
++	ring = rxd_base_2g;
++	wifi_cnt_inc(0, 4);
+ 	if (wifi_no_ba_test == 0 &&
+ 	    KITE_TICK - rxd_2g_flush_tick > 9) {
+ 		ba_timeout_scan(0);
+@@ -633,9 +637,10 @@
+ 		rxd_2g_flush_tick = KITE_TICK;
+ 	}
+ 
+-	n = kite_rx_frame(ring, &ridx, &len, 0);
+-	if (n == 0)
+-		return;
++	n = kite_rx_frame(ring, &ridx, &len, 0);
++	if (n == 0)
++		return;
++	NDBG_CNT(NC_KITE_RX_FRAME_2G);
+ 
+ 	if (n != 1 || !len) {
+ 		next = kite_rx_multi(0, rxd_2g_cpu_idx, len, n);
+@@ -659,10 +664,12 @@
+ 	done = next ? next - 1 : KITE_RX_RING_LAST;
+ 
+ 	/* give the chip the consumed descriptors every 128 frames */
+-	if ((s8)++rxd_2g_kick < 0) {
+-		*(u32 *)(pcie_base_2g + 8) = done;
+-		rxd_2g_kick = 0;
+-	}
++	if ((s8)++rxd_2g_kick < 0) {
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		*(volatile u32 *)(pcie_base_2g + 8) = done;
++		NDBG_CNT(NC_KITE_RX_KICK_2G);
++		rxd_2g_kick = 0;
++	}
+ 
+ 	if (old == -1)
+ 		return;
+@@ -680,15 +687,17 @@
+ /* 5G ring: one frame per call */
+ static void kite_rx_5g(void)
+ {
+-	u32 ridx = rxd_5g_cpu_idx;
+-	u32 ring = rxd_base_5g;
+-	u32 len, n, desc, next;
+-	s32 id, old = -1, r;
+-#if MAX_CORE_NUM > 2
+-	volatile u32 *slot;
+-#endif
+-
+-	wifi_cnt_inc(1, 4);
++	u32 ridx, ring;
++	u32 len, n, desc, next;
++	s32 id, old = -1, r;
++#if MAX_CORE_NUM > 2
++	volatile u32 *slot;
++#endif
++
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	ridx = rxd_5g_cpu_idx;
++	ring = rxd_base_5g;
++	wifi_cnt_inc(1, 4);
+ 	if (wifi_no_ba_test == 0 &&
+ 	    KITE_TICK - rxd_5g_flush_tick > 9) {
+ 		ba_timeout_scan(1);
+@@ -695,9 +704,10 @@
+ 		rxd_5g_flush_tick = KITE_TICK;
+ 	}
+ 
+-	n = kite_rx_frame(ring, &ridx, &len, 1);
+-	if (n == 0)
+-		return;
++	n = kite_rx_frame(ring, &ridx, &len, 1);
++	if (n == 0)
++		return;
++	NDBG_CNT(NC_KITE_RX_FRAME_5G);
+ 
+ 	if (len - 504 <= 16)
+ 		wifi_cnt_inc(1, 0xF0);
+@@ -708,8 +718,10 @@
+ 
+ 	if (n != 1 || !len) {
+ 		next = kite_rx_multi(1, rxd_5g_cpu_idx, len, n);
+-		*(u32 *)(pcie_base_5g + 8) = next ? next - 1 :
+-					     KITE_RX_RING_LAST;
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		*(volatile u32 *)(pcie_base_5g + 8) = next ? next - 1 :
++						      KITE_RX_RING_LAST;
++		NDBG_CNT(NC_KITE_RX_KICK_5G);
+ 		return;
+ 	}
+ 
+@@ -732,8 +744,11 @@
+ 	}
+ 
+ 	/* give the chip the consumed descriptors every 128 frames */
+-	if (next != 0 && ((next - 1) & 127) == 0)
+-		*(u32 *)(pcie_base_5g + 8) = next - 1;
++	if (next != 0 && ((next - 1) & 127) == 0) {
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		*(volatile u32 *)(pcie_base_5g + 8) = next - 1;
++		NDBG_CNT(NC_KITE_RX_KICK_5G);
++	}
+ 
+ 	if (old == -1)
+ 		return;
+@@ -814,20 +829,23 @@
+ /* 2.4G on core 2 while the driver is not DBDC */
+ static void kite_core2_rx_2g(void)
+ {
+-	u8 model = kite_driver_model();
+-
+-	/* leaves only on a mode change: each pass is a main loop pass */
+-	do {
+-		npu_dbg_poll();
+-		if (rxd_2g_init_done != 0 && model == 0) {
+-			NPU_PROF1(NP_KRX2G, rxd_2g_cpu_idx, kite_rx_2g());
+-			model = kite_driver_model();
+-			if (kite_dbdc_model(model))
+-				return;
+-		} else if (kite_dbdc_model(model)) {
+-			return;
+-		}
+-	} while (!(kite_fast_flag() & 1));
++	u8 model;
++	u32 ready;
++
++	/* The host sets the model before publishing the RX ring. Do not
++	 * cache model 0 while waiting for a DBDC ring to become ready.
++	 * This assumes the model is not changed while a ring is live.
++	 */
++	do {
++		npu_dbg_poll();
++		ready = rxd_2g_init_done;
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		model = kite_driver_model();
++		if (kite_dbdc_model(model))
++			return;
++		if (ready && model == 0 && !(kite_fast_flag() & 1))
++			NPU_PROF1(NP_KRX2G, rxd_2g_cpu_idx, kite_rx_2g());
++	} while (!(kite_fast_flag() & 1));
+ }
+ 
+ /* pipeline mode: classify the 5G frames core 1 queued */
+diff --git a/npu_internal.h b/npu_internal.h
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -790,8 +790,10 @@
+ 	NC_SRAM_ALLOCS = 32, NC_SRAM_USED,
+ 	NC_KITE_HOST_DMA_SUBMIT = 40, NC_KITE_HOST_DMA_COMPLETE,
+ 	NC_KITE_HOST_DMA_STALE, NC_KITE_HOST_DMA_CLEAR_FAIL,
+-	NC_KITE_HOST_DMA_TIMEOUT, NC_KITE_HOST_DMA_POISON_DROP,
+-	NC_MAX = 96,
++	NC_KITE_HOST_DMA_TIMEOUT, NC_KITE_HOST_DMA_POISON_DROP,
++	NC_KITE_RX_FRAME_2G, NC_KITE_RX_FRAME_5G,
++	NC_KITE_RX_KICK_2G, NC_KITE_RX_KICK_5G,
++	NC_MAX = 96,
+ };
+ 
+ struct ndbg_hart {

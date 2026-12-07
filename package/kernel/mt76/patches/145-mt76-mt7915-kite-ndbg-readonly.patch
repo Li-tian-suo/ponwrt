@@ -7,7 +7,7 @@ write the firmware command mailbox, map additional memory, or change 98K.
 
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -1260,10 +1260,71 @@
+@@ -1260,10 +1260,75 @@
  	seq_printf(s, "provider: %s\n",
  		   airoha_npu_is_mt7916_kite(priv->npu) ?
  		   "Sirherobrine23/ClankerNPU" :
@@ -22,6 +22,7 @@ write the firmware command mailbox, map additional memory, or change 98K.
 +		static const char * const names[] = {
 +			"submit", "complete", "stale",
 +			"clear_fail", "timeout", "poison_drop",
++			"frame_2g", "frame_5g", "kick_2g", "kick_5g",
 +		};
 +		static const unsigned int hart_off[] = {
 +			0x00, 0x04, 0x14, 0x18,
@@ -57,8 +58,11 @@ write the firmware command mailbox, map additional memory, or change 98K.
 +				seq_printf(s, "fw_dma: read_error=%d\n", err);
 +			} else {
 +				seq_puts(s, "fw_dma:");
-+				for (j = 0; j < ARRAY_SIZE(ctr); j++)
++				for (j = 0; j < ARRAY_SIZE(ctr); j++) {
++					if (j == 6)
++						seq_puts(s, "\nfw_rx:");
 +					seq_printf(s, " %s=%u", names[j], ctr[j]);
++				}
 +				seq_putc(s, '\n');
 +			}
 +			for (h = 0; h < hdr[3]; h++) {
