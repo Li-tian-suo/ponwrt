@@ -1,0 +1,65 @@
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -98,7 +98,18 @@
+ 	w2 = *(u32 *)(buf + 8);
+ 	raw = w2 & 0x3F;
+ 	bss = ((w2 & 0x30) ? raw - 16 : raw) & 0xFF;
+-	wcid = w1 & 0xFF;
++	wcid = w1 & 0xFF;
++#if defined(AN7581) && defined(MT7916)
++	/* MT_RXD1_NORMAL_WLAN_IDX is ten bits. The existing Kite BA
++	 * and statistics records only support eight-bit IDs. Do not alias
++	 * an unsupported station to another station's reorder state.
++	 */
++	if (w1 & 0x300) {
++		NDBG_CNT(band ? NC_KITE_FORMAT_HOST_5G :
++			 NC_KITE_FORMAT_HOST_2G);
++		return -1;
++	}
++#endif
+ 
+ 	if (!(w1 & 0x4000)) {
+ 		pay = len > 42 ? len - 42 : 0;
+@@ -135,9 +146,22 @@
+ 	if ((fc & 0x000c) != 0x0008) {
+ 		NDBG_CNT(band ? NC_KITE_NONDATA_HOST_5G :
+ 			 NC_KITE_NONDATA_HOST_2G);
+-		return -1;
+-	}
+-#endif
+-	if ((fc & 8) && (!(fc & 0x80) || (fc & 0xC0) == 0xC0)) {
++		return -1;
++	}
++	/* TDMA expects an Ethernet header at hdr + 2. Linux handles
++	 * untranslated, differently padded and fragmented frames, and
++	 * station IDs that cannot enter the existing BA table.
++	 */
++	if (!wcid || !(w2 & 0x2000) ||
++	    (w2 & 0xc000) != 0x4000 ||
++	    (w2 & 0x08000000) || (fc & 0x0400) ||
++	    ((w1 & 0x8000) && !(w1 & 0x2000)) ||
++	    pay < 14) {
++		NDBG_CNT(band ? NC_KITE_FORMAT_HOST_5G :
++			 NC_KITE_FORMAT_HOST_2G);
++		return -1;
++	}
++#endif
++	if ((fc & 8) && (!(fc & 0x80) || (fc & 0xC0) == 0xC0)) {
+ 		kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 		return -1;
+diff --git a/npu_internal.h b/npu_internal.h
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -798,8 +798,9 @@
+ 	NC_KITE_ALLOC_EMPTY_BASE = 66, NC_KITE_QUEUE_LOCK_BASE = 74,
+ 	NC_KITE_QUEUE_REJECT_BASE = 82,
+ 	NC_KITE_PINODE_SUBMIT_OK = 90, NC_KITE_PINODE_SUBMIT_FAIL = 91,
+-	NC_KITE_NONDATA_HOST_2G = 92, NC_KITE_NONDATA_HOST_5G = 93,
+-	NC_MAX = 96,
++	NC_KITE_NONDATA_HOST_2G = 92, NC_KITE_NONDATA_HOST_5G = 93,
++	NC_KITE_FORMAT_HOST_2G = 94, NC_KITE_FORMAT_HOST_5G = 95,
++	NC_MAX = 96,
+ };
+ 
+ struct ndbg_hart {

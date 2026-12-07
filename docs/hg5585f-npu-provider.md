@@ -307,3 +307,7 @@ Patch 017 adds per-hart counters for software pool allocation lock failure, retu
 ## Kite non-data host bypass candidate (r15)
 
 Patch 018 uses the Group 4 frame-control field at byte 24 to reject non-data types from the normal BA classifier. Existing host fallback retains ownership until submission; all data predicate results and the no-BA test mode are unchanged. NDBG slots 92/93 are displayed as `fw_nondata: host_2g=... host_5g=...` and count this particular bypass, not all management frames or actual host delivery. The association root cause and 98K binary classifier parity have not been established. No compile or hardware validation yet.
+
+## Kite RX format eligibility (r16)
+
+Patch 019 uses the fixed Linux MT7916 descriptor definitions to prevent unsupported ten-bit WCIDs aliasing the existing eight-bit BA/stats state, and to restrict normal classifier TDMA candidates to translated Ethernet frames with the existing two-byte pad, no fragment indication, consistent Group 3/5 and a complete Ethernet header. WCID zero is sent to the existing host path instead of the normal classifier's free-only branch. Linux retains packet validation; there is no authorization or replay bypass. This can reduce hardware offload coverage. The diagnostic no-BA mode is unchanged. `fw_format: host_2g=... host_5g=...` counts these candidate fallbacks, not host delivery. Counter slots 94/95 are the last two slots in existing NC_MAX=96. Matching r16 firmware/host needed. 98K unchanged, no actual compile or hardware test.

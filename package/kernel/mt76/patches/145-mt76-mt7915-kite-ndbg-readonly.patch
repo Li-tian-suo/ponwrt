@@ -7,7 +7,7 @@ write the firmware command mailbox, map additional memory, or change 98K.
 
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -1260,10 +1260,128 @@
+@@ -1260,10 +1260,143 @@
  	seq_printf(s, "provider: %s\n",
  		   airoha_npu_is_mt7916_kite(priv->npu) ?
  		   "Sirherobrine23/ClankerNPU" :
@@ -117,6 +117,21 @@ write the firmware command mailbox, map additional memory, or change 98K.
 +				else
 +					seq_printf(s, "fw_nondata: host_2g=%u host_5g=%u\n",
 +						   bypass2, bypass5);
++			}
++			/* r16: unsupported RX formats routed to host. */
++			{
++				unsigned int format2, format5;
++
++				err = regmap_read(priv->npu->regmap, 0x6bf8,
++						  &format2);
++				if (!err)
++					err = regmap_read(priv->npu->regmap, 0x6bfc,
++							  &format5);
++				if (err)
++					seq_printf(s, "fw_format: read_error=%d\n", err);
++				else
++					seq_printf(s, "fw_format: host_2g=%u host_5g=%u\n",
++						   format2, format5);
 +			}
 +			for (h = 0; h < hdr[3]; h++) {
 +				for (j = 0; j < ARRAY_SIZE(hart_off); j++) {
