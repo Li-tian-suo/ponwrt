@@ -1,0 +1,112 @@
+From: PonWrt <build@localhost>
+Subject: [PATCH] mt76: count Kite MAC parsing and management RX by path
+
+Observe normal packets, parse failures, and parsed management frame
+subtypes on native and NPU queues. No packet routing or security changes.
+Submission to mt76_rx does not prove mac80211 or hostapd acceptance.
+
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -262,7 +262,17 @@
+ 		struct mt76_phy mphy;
+ 	};
+ 
+-	struct mt7915_npu *npu;
++	struct mt7915_npu *npu;
++	/* Kite only: normal RX versus NPU RX, shared by both PHYs. */
++	struct {
++		atomic64_t normal;
++		atomic64_t parse_fail;
++		atomic64_t submitted;
++		atomic64_t mgmt;
++		atomic64_t auth;
++		atomic64_t assoc_req;
++		atomic64_t reassoc_req;
++	} kite_rx_diag[2];
+ 
+ 	struct mt7915_hif *hif2;
+ 	struct mt7915_reg_desc reg;
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1081,15 +1081,45 @@
+ 		mt7915_debugfs_rx_fw_monitor(dev, skb->data, skb->len);
+ 		dev_kfree_skb(skb);
+ 		break;
+-	case PKT_TYPE_NORMAL:
+-		if (!mt7915_mac_fill_rx(dev, skb, q, info)) {
+-			if (mt7915_npu_active(dev) &&
+-			    (q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1))
+-				mt7915_npu_rx_status(dev, skb, *info);
+-			mt76_rx(&dev->mt76, q, skb);
+-			return;
+-		}
+-		fallthrough;
++	case PKT_TYPE_NORMAL: {
++		bool kite = mt7915_npu_is_kite(dev);
++		unsigned int lane = q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1;
++
++		if (kite)
++			atomic64_inc(&dev->kite_rx_diag[lane].normal);
++		if (!mt7915_mac_fill_rx(dev, skb, q, info)) {
++			if (kite) {
++				struct mt76_rx_status *status = (void *)skb->cb;
++				__le16 fc;
++
++				/* Inspect only the parsed 802.11 header, never
++				 * header-translated Ethernet payloads.
++				 */
++				if (!(status->flag & RX_FLAG_8023) &&
++				    skb->len >= sizeof(fc)) {
++					memcpy(&fc, skb->data, sizeof(fc));
++					if (ieee80211_is_mgmt(fc)) {
++						atomic64_inc(&dev->kite_rx_diag[lane].mgmt);
++						if (ieee80211_is_auth(fc))
++							atomic64_inc(&dev->kite_rx_diag[lane].auth);
++						else if (ieee80211_is_assoc_req(fc))
++							atomic64_inc(&dev->kite_rx_diag[lane].assoc_req);
++						else if (ieee80211_is_reassoc_req(fc))
++							atomic64_inc(&dev->kite_rx_diag[lane].reassoc_req);
++					}
++				}
++				atomic64_inc(&dev->kite_rx_diag[lane].submitted);
++			}
++			if (mt7915_npu_active(dev) &&
++			    (q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1))
++				mt7915_npu_rx_status(dev, skb, *info);
++			mt76_rx(&dev->mt76, q, skb);
++			return;
++		}
++		if (kite)
++			atomic64_inc(&dev->kite_rx_diag[lane].parse_fail);
++		fallthrough;
++	}
+ 	default:
+ 		dev_kfree_skb(skb);
+ 		break;
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -1328,7 +1328,20 @@
+ 			}
+ 		}
+ 	}
+-	seq_printf(s, "model: %u\nport: %u\nstarted: %u\ndirect: %u\nfast_pipeline: %u\nppe_learn: %lld\nlast_crsn: 0x%02x\n",
+-		   priv->model, priv->port, priv->started, priv->direct,
+-		   priv->fast_pipeline,
+-		   atomic64_read(&priv->ppe_learn), priv->last_crsn);
++	if (airoha_npu_is_mt7916_kite(priv->npu)) {
++		for (i = 0; i < ARRAY_SIZE(dev->kite_rx_diag); i++) {
++			seq_printf(s, "host_mac_%s: normal=%lld parse_fail=%lld submitted=%lld mgmt=%lld auth=%lld assoc_req=%lld reassoc_req=%lld\n",
++				   i ? "npu" : "native",
++				   atomic64_read(&dev->kite_rx_diag[i].normal),
++				   atomic64_read(&dev->kite_rx_diag[i].parse_fail),
++				   atomic64_read(&dev->kite_rx_diag[i].submitted),
++				   atomic64_read(&dev->kite_rx_diag[i].mgmt),
++				   atomic64_read(&dev->kite_rx_diag[i].auth),
++				   atomic64_read(&dev->kite_rx_diag[i].assoc_req),
++				   atomic64_read(&dev->kite_rx_diag[i].reassoc_req));
++		}
++	}
++	seq_printf(s, "model: %u\nport: %u\nstarted: %u\ndirect: %u\nfast_pipeline: %u\nppe_learn: %lld\nlast_crsn: 0x%02x\n",
++		   priv->model, priv->port, priv->started, priv->direct,
++		   priv->fast_pipeline,
++		   atomic64_read(&priv->ppe_learn), priv->last_crsn);
