@@ -261,3 +261,7 @@ Run the manual **HG5585F NPU RV32 preflight** workflow before any OpenWrt image 
 ## Patch format correction (S17a, r11)
 
 The first standalone RV32 run (47754015143) failed at `npu_tdma.c:685` before compiler installation. The five patches with context-free whole-block hunks now represent unchanged leading and trailing lines as unified-diff context. All 13 old/new hunk line sequences are unchanged. No firmware C behavior is changed; the cache and package release are bumped because patch hashes changed. The script prints the current patch name. A fresh real Git apply and RV32 build are still required.
+
+## RV32 build checkpoint and dual-provider image validation (S17b/S18)
+
+The standalone [RV32 run 47754268483](https://github.com/Li-tian-suo/ponwrt/actions/runs/47754268483) succeeded for r11 at `7c3eec3496633aad67c2812110537df084279a8e`: all fourteen patches applied with real Git, both firmware binaries passed checksum checks, and the ELF stack check passed. Linker usage: DRAM 50228 B / 2 MiB, SRAM 16900 B / 64 KiB (not the separate runtime SRAM allocator). Evidence is artifact 16031567852. The manual HG5585F CT image workflow now accepts `both` to run isolated vendor-98k and sirherobrine23 jobs; either provider can still be selected separately, and the default remains vendor-98k. Compare their recorded feeds.lock files before interpreting differences. The dual-image workflow has not yet run; no hardware validation is claimed.

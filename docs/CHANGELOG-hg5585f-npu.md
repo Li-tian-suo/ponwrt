@@ -247,3 +247,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Changes: 五个补丁的 13 个 hunk 将相同首尾行改为标准 context 行；逐 hunk 验证旧/新文本、行数完全不变，不更改固件 C 语义。不放宽 git apply；构建脚本打印当前补丁名称。补丁摘要改变，缓存 r11、Release 18，CI 路径同步。98K 固件不改。
 - Verification: 13/13 个 hunk 具有首尾 context，旧/新行序列逐字相等。此前文本重放不足以发现真实 Git 上下文要求，真实 Git 重放仍需新一次 workflow；本地 DNS 无法解析 github.com，无 GNU RV32 工具链。本次未执行新构建。
 - Rollback: revert 本提交恢复 r10 补丁格式、缓存、Release 17（r10 已知 git apply 失败）。
+
+### 2026-12-07 / S17b / RV32 编译通过；S18 双 Provider 入口（r11 不变）
+- Validated commit: `7c3eec3496633aad67c2812110537df084279a8e`，固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`；AN7581 MT7916 CLANKER=0，r11 / Release 18。实际 Actions run [47754268483](https://github.com/Li-tian-suo/ponwrt/actions/runs/47754268483)，job 146413956344，结论 success，13:10（UTC+8）。14/14 补丁两次真实 Git apply 通过，GNU 工具链安装、RV32 编译及 ELF 链接/栈检查通过，两个固件 SHA256 校验均 OK。链接器 DRAM 50228 B / 2 MiB (2.40%)、SRAM 16900 B / 64 KiB (25.79%)；该 SRAM 是链接区，不是运行时 SRAM 分配表。证据 artifact 16031567852，ZIP digest sha256:c79bed9202429ec3bdc8044a1072c495fae487b113aa0a8d9ab64bc1293499fe；单独固件 hash/size 位于 artifact，尚未读取，不以 ZIP digest 代替。
+- Changes: HG5585F CT 整包手动 workflow 增加 both 选项，matrix 两个独立 provider job、fail-fast=false、provider 独立 cache key 与 artifact name；defconfig 前清除旧 choice 并检查互斥。默认仍 vendor-98k。保留单独构建选项、现有 DTB/固件校验及 ITB 格式。固件补丁、源码、r11/Release 18 不变。
+- Verification: 工作流文本检查仅 workflow_dispatch、matrix provider 用于配置/编译/缓存/上传；仍指向 r11；新 matrix 尚未运行。双 Provider feeds 分别获取，必须核对 feeds.lock 才可比较同依赖版本；并行 runner 可受配额限制。当前接口不支持 dispatch，新整包工作流未触发。
+- Gate: S17 standalone RV32 build-passed（仅上述 commit）；S18 两套整包构建待验证。仍不允许未经确认的刷机，尚无硬件通过证据或 PPE 流学习能力。
+- Rollback: revert 本提交移除 both 选项和记录；不改变已通过的 r11 固件源。
