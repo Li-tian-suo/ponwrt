@@ -1,0 +1,83 @@
+From: PonWrt <build@localhost>
+Subject: [PATCH] mt76: expose read-only Kite NDBG runtime snapshots
+
+Validate the pinned AN7581 firmware debug header before reading fixed
+DMA counter and hart offsets through the existing NPU regmap. Do not
+write the firmware command mailbox, map additional memory, or change 98K.
+
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -1260,10 +1260,71 @@
+ 	seq_printf(s, "provider: %s\n",
+ 		   airoha_npu_is_mt7916_kite(priv->npu) ?
+ 		   "Sirherobrine23/ClankerNPU" :
+ 		   airoha_npu_is_mt7916_rx_only(priv->npu) ? "vendor-98k" : "generic");
+-	if (airoha_npu_is_mt7916_kite(priv->npu))
+-		seq_puts(s, "ppe_metadata_available: 0\n");
++	if (airoha_npu_is_mt7916_kite(priv->npu)) {
++		/* Pinned AN7581 Kite NDBG v1, within the existing NPU MMIO
++		 * resource. Only read the header, counters and hart records;
++		 * never access the writable command mailbox.
++		 */
++		static const char * const names[] = {
++			"submit", "complete", "stale",
++			"clear_fail", "timeout", "poison_drop",
++		};
++		static const unsigned int hart_off[] = {
++			0x00, 0x04, 0x14, 0x18,
++		};
++		unsigned int hdr[4], ctr[ARRAY_SIZE(names)];
++		unsigned int hart[ARRAY_SIZE(hart_off)];
++		unsigned int j, h;
++		int err;
++
++		seq_puts(s, "ppe_metadata_available: 0\n");
++		for (j = 0; j < ARRAY_SIZE(hdr); j++) {
++			err = regmap_read(priv->npu->regmap, 0x6800 + j * 4,
++					  &hdr[j]);
++			if (err)
++				break;
++		}
++		if (j != ARRAY_SIZE(hdr)) {
++			seq_printf(s, "fw_ndbg: header_read_error=%d\n", err);
++		} else if (hdr[0] != 0x4e444247 || hdr[1] != 1 ||
++			   hdr[2] != 0x1000 || !hdr[3] || hdr[3] > 8) {
++			seq_printf(s, "fw_ndbg: invalid magic=%08x layout=%u size=%u harts=%u\n",
++				   hdr[0], hdr[1], hdr[2], hdr[3]);
++		} else {
++			seq_printf(s, "fw_ndbg: layout=%u harts=%u\n",
++				   hdr[1], hdr[3]);
++			for (j = 0; j < ARRAY_SIZE(ctr); j++) {
++				err = regmap_read(priv->npu->regmap,
++						  0x6b20 + j * 4, &ctr[j]);
++				if (err)
++					break;
++			}
++			if (j != ARRAY_SIZE(ctr)) {
++				seq_printf(s, "fw_dma: read_error=%d\n", err);
++			} else {
++				seq_puts(s, "fw_dma:");
++				for (j = 0; j < ARRAY_SIZE(ctr); j++)
++					seq_printf(s, " %s=%u", names[j], ctr[j]);
++				seq_putc(s, '\n');
++			}
++			for (h = 0; h < hdr[3]; h++) {
++				for (j = 0; j < ARRAY_SIZE(hart_off); j++) {
++					err = regmap_read(priv->npu->regmap,
++							  0x6880 + h * 0x30 +
++							  hart_off[j], &hart[j]);
++					if (err)
++						break;
++				}
++				if (j != ARRAY_SIZE(hart_off))
++					seq_printf(s, "fw_hart%u: read_error=%d\n", h, err);
++				else
++					seq_printf(s, "fw_hart%u: loop=0x%08x beat=%u last_mail=0x%08x traps=%u\n",
++						   h, hart[0], hart[1], hart[2], hart[3]);
++			}
++		}
++	}
+ 	seq_printf(s, "model: %u\nport: %u\nstarted: %u\ndirect: %u\nfast_pipeline: %u\nppe_learn: %lld\nlast_crsn: 0x%02x\n",
+ 		   priv->model, priv->port, priv->started, priv->direct,
+ 		   priv->fast_pipeline,
+ 		   atomic64_read(&priv->ppe_learn), priv->last_crsn);

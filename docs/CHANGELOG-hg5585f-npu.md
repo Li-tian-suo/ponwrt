@@ -280,3 +280,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Changes: 新增 015，Kite Channel 3 stale completion 写后有限轮询取代单次 readback，保留未确认完成永久隔离及 source ID 所有权；NDBG 40..45 记录 submit/complete/stale/clear-fail/timeout/poison-drop。复用上游 SRAM debug block，不改变 ABI/layout、98K、DTB、Linux driver、BA 或 TDMA。缓存 r12、Release 19、15 补丁 manifest 与 CI 同步。
 - Verification: 固定上游两目标文件重放 3 个前置 hunk，核对新补丁上下文与 hunk 行数；未实际 git apply、RV32 编译、刷机或验证 W1C、轮询时长、NDBG host mapping。此为候选修复，尚未证实 poison 为故障根因。NDBG 计数基于单 hart 所有权假设；不通过命令区写入或清除。
 - Rollback: 原子 revert 本提交恢复 r11/Release 18/14 补丁 manifest 和 CI；保留已经正常工作的 98K。先完成静态审查，再由用户确认手动编译；不自动触发。
+
+### 2026-12-07 / S19b / Kite NDBG 只读 Linux 诊断
+- Base: `c7108ed868c90f26bf51885cdffdb1bf8f196225`；固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。015 的三个 hunk 在重放 005/013/014 后逐行唯一匹配；未实际 Git apply 或编译。
+- Evidence: 上游 npu_internal.h / docs/debug.md 定义 NDBG host 0x1e906800、magic NDBG、layout=1、size=0x1000，hart records 0x80 stride 0x30，counter 0x280 + index*4。仓库 an7581.dtsi 的 NPU MMIO resource 从 0x1e900000 开始，大小 0x313000。135 仅向 98K 发送 FAST_FLAG，不能把 Kite fast_pipeline=0 直接当作故障。
+- Changes: 新增 mt76 145，仅 Kite provider 的现有 npu_rx 读取固定 header、40..45 DMA 计数和 hart loop/beat/last_mail/traps。校验 header 后读取，错误不伪造零，不读写 command mailbox，不增加映射，不改变 98K 分支。r12/Release 19/固件 manifest 不变。
+- Verification: 核对 144 后的 provider 段及 135 后续 context；42 个固定读偏移均对齐、在 4 KiB 内且不触及 command 区，无重复。尚未重建完整 mt76 树进行 GNU patch/编译；尚未实机确认 NDBG 可读、不同步快照及固件 SRAM 可见性。DMA 计数只适用于匹配 r12 固件，不是直接 poison flag。
+- Rollback: revert 本提交移除 145 与文档，保持 r12 固件计数及 98K 不变。未触发 CI 或刷机。
