@@ -299,3 +299,7 @@ NDBG counter slots 46..49 are completed RX chains (2G/5G) and CIDX doorbell writ
 ## Kite MAC RX diagnostics (development branch)
 
 Patch 146 reports `host_mac_native:` and `host_mac_npu:` in the existing npu_rx view. Each counts normal packet entry, MAC parser failure, submission to mt76_rx, and parsed 802.11 management, authentication, association request and reassociation request frames. Ethernet-translated packets are excluded from frame subtype inspection. These are cumulative device-wide observations, not per-band or hostapd acceptance counts. Compare snapshots during one client association attempt. No changes to RX routing or security policy, and no change to the r13 firmware. Kernel build and runtime behavior remain unverified.
+
+## Kite r14 queue and pool observations (development branch)
+
+Patch 017 adds per-hart counters for software pool allocation lock failure, return lock failure, pool empty, piNode producer lock failure and piNode guard rejection. Slots 50..89 are five banks of eight hart-local u32 counters; slots 90..91 count Core 3 piNode Host Ring submit results. 145 prints aggregate `fw_queue_pool:` after NDBG header validation. Rejections include invalid queue base/index and occupied entries, not only full rings. Counters do not cover every drop and are non-atomic snapshots; a free-lock failure retains ownership under existing 006 behavior. No new recovery mechanism or register writes. Use matching r14 host and firmware only. Build and runtime unverified.

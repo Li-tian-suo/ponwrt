@@ -1,0 +1,99 @@
+diff --git a/npu_tdma.c b/npu_tdma.c
+--- a/npu_tdma.c
++++ b/npu_tdma.c
+@@ -944,12 +944,15 @@
+ 		return -1;
+ 	__asm__ __volatile__("csrrc %0, mstatus, %1"
+ 			     : "=r"(flags) : "r"(8u) : "memory");
+-	if (hw_mutex_lock(&buf_mgr_alloc_cfg))
+-		goto restore;
+-	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+-	next = (buf_mgr_alloc_widx + 1 == BUFID_POOL_ENTRIES) ?
+-		0 : buf_mgr_alloc_widx + 1;
+-	if (next == buf_mgr_free_widx) {
++	if (hw_mutex_lock(&buf_mgr_alloc_cfg)) {
++		NDBG_CNT(NC_KITE_ALLOC_LOCK_BASE + get_hartid());
++		goto restore;
++	}
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	next = (buf_mgr_alloc_widx + 1 == BUFID_POOL_ENTRIES) ?
++		0 : buf_mgr_alloc_widx + 1;
++	if (next == buf_mgr_free_widx) {
++		NDBG_CNT(NC_KITE_ALLOC_EMPTY_BASE + get_hartid());
+ 		if ((wifi_debug_flags & 4) && counter_base_tri)
+ 			(*(u32 *)(counter_base_tri + 0x20))++;
+ 		goto unlock;
+@@ -986,9 +989,11 @@
+ 		return;
+ 	__asm__ __volatile__("csrrc %0, mstatus, %1"
+ 			     : "=r"(flags) : "r"(8u) : "memory");
+-	/* Allocation and return share one lock and one ownership bitmap. */
+-	if (hw_mutex_lock(&buf_mgr_alloc_cfg))
+-		goto restore;
++	/* Allocation and return share one lock and one ownership bitmap. */
++	if (hw_mutex_lock(&buf_mgr_alloc_cfg)) {
++		NDBG_CNT(NC_KITE_FREE_LOCK_BASE + get_hartid());
++		goto restore;
++	}
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	widx = buf_mgr_free_widx;
+ 	mask = 1u << (buf_id & 31);
+diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
+--- a/npu_wifi_fwd.c
++++ b/npu_wifi_fwd.c
+@@ -87,8 +87,9 @@
+ {
+ 	__asm__ __volatile__("csrrc %0, mstatus, %1"
+ 			     : "=r"(*flags) : "r"(8u) : "memory");
+-	if (hw_mutex_lock(queue_mutex_2g)) {
+-		if (*flags & 8u)
++	if (hw_mutex_lock(queue_mutex_2g)) {
++		NDBG_CNT(NC_KITE_QUEUE_LOCK_BASE + get_hartid());
++		if (*flags & 8u)
+ 			__asm__ __volatile__("csrsi mstatus, 8" ::: "memory");
+ 		return -1;
+ 	}
+@@ -164,8 +165,9 @@
+ 		}
+ 		if (!(band ? pinode_base_5g : pinode_base_2g) ||
+ 		    widx >= (band ? PINODE_RING_SIZE_5G : PINODE_RING_SIZE_2G) ||
+-		    (*(volatile u8 *)(node + 10) & 1)) {
+-			pinode_unlock(irq_flags);
++		    (*(volatile u8 *)(node + 10) & 1)) {
++			NDBG_CNT(NC_KITE_QUEUE_REJECT_BASE + get_hartid());
++			pinode_unlock(irq_flags);
+ 			wifi_cnt_inc(band, 28);
+ 			return 1;
+ 		}
+@@ -272,8 +274,10 @@
+ 				       *(u16 *)((u32)entry + 8),
+ 				       (*(u8 *)((u32)entry + 10) >> 1) & 1,
+ 				       *(u8 *)((u32)entry + 12));
+-		wifi_cnt_inc(band == 1, ret ? 108 : 48);
+-		if (ret != HOST_RING_DMA_UNCERTAIN)
++		NDBG_CNT(ret ? NC_KITE_PINODE_SUBMIT_FAIL :
++			 NC_KITE_PINODE_SUBMIT_OK);
++		wifi_cnt_inc(band == 1, ret ? 108 : 48);
++		if (ret != HOST_RING_DMA_UNCERTAIN)
+ 			buf_id_free(0, band, (u32)buf_id);
+ 	}
+ 
+diff --git a/npu_internal.h b/npu_internal.h
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -792,8 +792,13 @@
+ 	NC_KITE_HOST_DMA_STALE, NC_KITE_HOST_DMA_CLEAR_FAIL,
+ 	NC_KITE_HOST_DMA_TIMEOUT, NC_KITE_HOST_DMA_POISON_DROP,
+ 	NC_KITE_RX_FRAME_2G, NC_KITE_RX_FRAME_5G,
+-	NC_KITE_RX_KICK_2G, NC_KITE_RX_KICK_5G,
+-	NC_MAX = 96,
++	NC_KITE_RX_KICK_2G, NC_KITE_RX_KICK_5G,
++	/* Eight slots per event; each hart updates only its own slot. */
++	NC_KITE_ALLOC_LOCK_BASE = 50, NC_KITE_FREE_LOCK_BASE = 58,
++	NC_KITE_ALLOC_EMPTY_BASE = 66, NC_KITE_QUEUE_LOCK_BASE = 74,
++	NC_KITE_QUEUE_REJECT_BASE = 82,
++	NC_KITE_PINODE_SUBMIT_OK = 90, NC_KITE_PINODE_SUBMIT_FAIL = 91,
++	NC_MAX = 96,
+ };
+ 
+ struct ndbg_hart {

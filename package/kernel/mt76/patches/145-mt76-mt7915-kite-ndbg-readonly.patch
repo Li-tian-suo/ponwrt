@@ -7,7 +7,7 @@ write the firmware command mailbox, map additional memory, or change 98K.
 
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -1260,10 +1260,75 @@
+@@ -1260,10 +1260,113 @@
  	seq_printf(s, "provider: %s\n",
  		   airoha_npu_is_mt7916_kite(priv->npu) ?
  		   "Sirherobrine23/ClankerNPU" :
@@ -64,6 +64,44 @@ write the firmware command mailbox, map additional memory, or change 98K.
 +					seq_printf(s, " %s=%u", names[j], ctr[j]);
 +				}
 +				seq_putc(s, '\n');
++			}
++			/* r14: per-hart failure counters, then core-3 submit events. */
++			{
++				static const char * const pool_names[] = {
++					"alloc_lock_fail", "free_lock_fail", "alloc_empty",
++					"queue_lock_fail", "queue_reject",
++				};
++				u64 totals[ARRAY_SIZE(pool_names)] = {};
++				unsigned int v, k, hart_id, ok = 0, fail = 0;
++
++				err = 0;
++				for (k = 0; k < ARRAY_SIZE(totals) && !err; k++) {
++					for (hart_id = 0; hart_id < hdr[3]; hart_id++) {
++						err = regmap_read(priv->npu->regmap,
++								  0x6800 + 0x280 +
++								  4 * (50 + k * 8 + hart_id),
++								  &v);
++						if (err)
++							break;
++						totals[k] += v;
++					}
++				}
++				if (!err)
++					err = regmap_read(priv->npu->regmap,
++							  0x6be8, &ok);
++				if (!err)
++					err = regmap_read(priv->npu->regmap,
++							  0x6bec, &fail);
++				if (err) {
++					seq_printf(s, "fw_queue_pool: read_error=%d\n", err);
++				} else {
++					seq_puts(s, "fw_queue_pool:");
++					for (k = 0; k < ARRAY_SIZE(totals); k++)
++						seq_printf(s, " %s=%llu", pool_names[k],
++							   (unsigned long long)totals[k]);
++					seq_printf(s, " pinode_submit_ok=%u pinode_submit_fail=%u\n",
++						   ok, fail);
++				}
 +			}
 +			for (h = 0; h < hdr[3]; h++) {
 +				for (j = 0; j < ARRAY_SIZE(hart_off); j++) {
