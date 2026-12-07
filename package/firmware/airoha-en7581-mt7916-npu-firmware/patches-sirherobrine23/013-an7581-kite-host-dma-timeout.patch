@@ -2,9 +2,9 @@ diff --git a/npu_hostadpt.c b/npu_hostadpt.c
 --- a/npu_hostadpt.c
 +++ b/npu_hostadpt.c
 @@ -63,128 +63,184 @@
--#endif
--#define HOSTADPT_RING_SIZE   512
--
+ #endif
+ #define HOSTADPT_RING_SIZE   512
+ 
 -static void host_ring_write_desc(u32 desc_addr, u32 buf_addr, u16 pkt_len,
 -				 u16 wcid, u8 amsdu, u8 fwd_type,
 -				 u16 orig_len, u8 is_last, u32 info)
@@ -127,12 +127,6 @@ diff --git a/npu_hostadpt.c b/npu_hostadpt.c
 -		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
 -		host_ring_write_desc(desc_addr, buf_addr, pkt_len, wcid,
 -				     amsdu, fwd_type, orig_len, is_last, info);
--		idx++;
--		REG32(HOSTADPT_RX_DMA_IDX(1)) = (idx < HOSTADPT_RING_SIZE) ? idx : 0;
--		return 0;
-+#endif
-+#define HOSTADPT_RING_SIZE   512
-+
 +#if defined(AN7581) && defined(MT7916)
 +/* Channel 3 is owned by the Kite core-3 host consumer. Once a submitted
 + * copy times out, never touch its registers or publish its destination
@@ -311,16 +305,16 @@ diff --git a/npu_hostadpt.c b/npu_hostadpt.c
 +		if (ret)
 +			return ret;
 +		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
-+		idx++;
-+		REG32(HOSTADPT_RX_DMA_IDX(1)) = (idx < HOSTADPT_RING_SIZE) ? idx : 0;
-+		return 0;
+ 		idx++;
+ 		REG32(HOSTADPT_RX_DMA_IDX(1)) = (idx < HOSTADPT_RING_SIZE) ? idx : 0;
+ 		return 0;
 diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
 --- a/npu_wifi_fwd.c
 +++ b/npu_wifi_fwd.c
 @@ -126,248 +126,257 @@
--			rxnode_widx_2g = widx;
--	} else {
--		/* a whole frame; cores 1 and 2 both fill this ring */
+ 			rxnode_widx_2g = widx;
+ 	} else {
+ 		/* a whole frame; cores 1 and 2 both fill this ring */
 -		hw_mutex_lock(queue_mutex_2g);
 -		if (band != 0) {
 -			widx = pinode_widx_5g;
@@ -563,12 +557,6 @@ diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
 -
 -		ridx = ((ridx + 1) != RXNODE_RING_SIZE) ? ridx + 1 : 0;
 -		buf_id_free(0, band, *(u32 *)node);
--		count--;
--		*(u32 *)node = (u32)-1;
--		*(u32 *)(node + 4) = 0;
-+			rxnode_widx_2g = widx;
-+	} else {
-+		/* a whole frame; cores 1 and 2 both fill this ring */
 +		if (hw_mutex_lock(queue_mutex_2g))
 +			return 1;
 +		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
@@ -820,24 +808,18 @@ diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
 +		ridx = ((ridx + 1) != RXNODE_RING_SIZE) ? ridx + 1 : 0;
 +		if (ret != HOST_RING_DMA_UNCERTAIN)
 +			buf_id_free(0, band, *(u32 *)node);
-+		count--;
-+		*(u32 *)node = (u32)-1;
-+		*(u32 *)(node + 4) = 0;
+ 		count--;
+ 		*(u32 *)node = (u32)-1;
+ 		*(u32 *)(node + 4) = 0;
 diff --git a/npu_wifi.h b/npu_wifi.h
 --- a/npu_wifi.h
 +++ b/npu_wifi.h
 @@ -122,6 +122,8 @@
--#endif
--
--#ifdef HAS_WIFI
--int host_ring_submit(u32 buf_addr, u16 pkt_len, u32 band,
--		     u16 wcid, u8 amsdu, u8 fwd_type,
--		     u16 orig_len, u8 is_last, u32 info);
-+#endif
-+
-+#ifdef HAS_WIFI
+ #endif
+ 
+ #ifdef HAS_WIFI
 +/* DMA started but completion unconfirmed: caller must retain source. */
 +#define HOST_RING_DMA_UNCERTAIN (-2)
-+int host_ring_submit(u32 buf_addr, u16 pkt_len, u32 band,
-+		     u16 wcid, u8 amsdu, u8 fwd_type,
-+		     u16 orig_len, u8 is_last, u32 info);
+ int host_ring_submit(u32 buf_addr, u16 pkt_len, u32 band,
+ 		     u16 wcid, u8 amsdu, u8 fwd_type,
+ 		     u16 orig_len, u8 is_last, u32 info);

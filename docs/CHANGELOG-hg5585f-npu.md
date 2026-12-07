@@ -241,3 +241,9 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Verification: workflow 文本检查确认仅 workflow_dispatch，默认不自动排队；核对现有 build script 的 --check-only 与输出缓存目录格式。当前本地环境无 GitHub DNS、无 GNU RV32 交叉工具链，未能执行真实 git apply/编译。GitHub 当前连接无新 workflow dispatch 接口，尚未触发该任务。
 - Gate: 手动触发独立 RV32 workflow，取得实际日志后再修复编译错误或进入双 Provider OpenWrt 构建。未改动固件、Release、原厂 98K 或既有整包工作流。
 - Rollback: revert 本提交，移除独立工作流及对应文档。
+
+### 2026-12-07 / S17a / 修复 Git patch context（r11）
+- Base: `d42ec3242f64e5aa9af0698a549f36166ca93527`；实际 RV32 run 47754015143/job 146413149276 在 `git apply --check` 报 `npu_tdma.c:685`，未进入编译。003 的整段替换没有统一 diff 上下文；010、012、013、014 同类格式一起修复。
+- Changes: 五个补丁的 13 个 hunk 将相同首尾行改为标准 context 行；逐 hunk 验证旧/新文本、行数完全不变，不更改固件 C 语义。不放宽 git apply；构建脚本打印当前补丁名称。补丁摘要改变，缓存 r11、Release 18，CI 路径同步。98K 固件不改。
+- Verification: 13/13 个 hunk 具有首尾 context，旧/新行序列逐字相等。此前文本重放不足以发现真实 Git 上下文要求，真实 Git 重放仍需新一次 workflow；本地 DNS 无法解析 github.com，无 GNU RV32 工具链。本次未执行新构建。
+- Rollback: revert 本提交恢复 r10 补丁格式、缓存、Release 17（r10 已知 git apply 失败）。

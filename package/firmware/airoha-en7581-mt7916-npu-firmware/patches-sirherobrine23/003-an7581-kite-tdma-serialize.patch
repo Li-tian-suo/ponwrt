@@ -2,16 +2,16 @@ diff --git a/npu_tdma.c b/npu_tdma.c
 --- a/npu_tdma.c
 +++ b/npu_tdma.c
 @@ -685,78 +685,125 @@
--int __attribute__((noinline)) tdma_tx_submit(u32 token, u32 pkt_len,
--					     u32 buf_addr, u32 band)
--{
--	u32 base = (band != 0) ? tdma_tx_ring1_base : tdma_tx_ring0_base;
--	u32 sw_idx;
--	u32 retries = 5;
--	u32 hw_idx, free_slots, next;
--	volatile u32 *desc;
--#ifdef WIFI_KITE
--	u32 start, off, write_len;
+ int __attribute__((noinline)) tdma_tx_submit(u32 token, u32 pkt_len,
+ 					     u32 buf_addr, u32 band)
+ {
+ 	u32 base = (band != 0) ? tdma_tx_ring1_base : tdma_tx_ring0_base;
+ 	u32 sw_idx;
+ 	u32 retries = 5;
+ 	u32 hw_idx, free_slots, next;
+ 	volatile u32 *desc;
+ #ifdef WIFI_KITE
+ 	u32 start, off, write_len;
 -
 -	/* Validate the source extent, including Ethernet minimum padding,
 -	 * before touching packet memory or publishing a TDMA descriptor.
@@ -79,17 +79,6 @@ diff --git a/npu_tdma.c b/npu_tdma.c
 -	REG32(TDMA_TX_RING0_IDX + 16 * band) = next;
 -	tdma_tx_sw_idx[band] = next;
 -	return 0;
--}
-+int __attribute__((noinline)) tdma_tx_submit(u32 token, u32 pkt_len,
-+					     u32 buf_addr, u32 band)
-+{
-+	u32 base = (band != 0) ? tdma_tx_ring1_base : tdma_tx_ring0_base;
-+	u32 sw_idx;
-+	u32 retries = 5;
-+	u32 hw_idx, free_slots, next;
-+	volatile u32 *desc;
-+#ifdef WIFI_KITE
-+	u32 start, off, write_len;
 +	u32 irq_flags, lock[2] = { 0, 0 };
 +	int ret = -1;
 +
@@ -204,4 +193,4 @@ diff --git a/npu_tdma.c b/npu_tdma.c
 +#else
 +	return 0;
 +#endif
-+}
+ }

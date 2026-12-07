@@ -257,3 +257,7 @@ All 14 ordered firmware patches (50 hunks over 10 pinned source files) were repl
 ## Standalone RV32 validation (S17)
 
 Run the manual **HG5585F NPU RV32 preflight** workflow before any OpenWrt image build. Leave `check_only` unchecked to compile and link the experimental AN7581/MT7916 firmware; check it to run only the pinned patch series. The job uploads evidence (source revision, toolchain, patch/firmware hashes, sizes and logs), not firmware binaries. The `rv32-build-passed` marker only establishes successful standalone compilation, not OpenWrt or hardware compatibility. This workflow has not been run at the time of its introduction.
+
+## Patch format correction (S17a, r11)
+
+The first standalone RV32 run (47754015143) failed at `npu_tdma.c:685` before compiler installation. The five patches with context-free whole-block hunks now represent unchanged leading and trailing lines as unified-diff context. All 13 old/new hunk line sequences are unchanged. No firmware C behavior is changed; the cache and package release are bumped because patch hashes changed. The script prints the current patch name. A fresh real Git apply and RV32 build are still required.

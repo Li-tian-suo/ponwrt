@@ -2,9 +2,9 @@ diff --git a/npu_wifi_ba.c b/npu_wifi_ba.c
 --- a/npu_wifi_ba.c
 +++ b/npu_wifi_ba.c
 @@ -200,258 +200,230 @@
--/* entry: 0/4 head/tail, 8 count, 12 msdu chain, 16 win, 18 last sn,
-- * 20 ref sn, 22 amsdu, 23 flag, 24 state, 25 band */
--
+ /* entry: 0/4 head/tail, 8 count, 12 msdu chain, 16 win, 18 last sn,
+  * 20 ref sn, 22 amsdu, 23 flag, 24 state, 25 band */
+ 
 -static NPU_HOT void ba_lock(u32 *entry)
 -{
 -	if (*(u8 *)((u32)entry + 25) | wifi_dbdc_mode)
@@ -257,12 +257,6 @@ diff --git a/npu_wifi_ba.c b/npu_wifi_ba.c
 -			wifi_cnt_inc(*(u8 *)((u32)e + 25), 200);
 -		}
 -	}
--}
--
--#endif /* WIFI_KITE */
-+/* entry: 0/4 head/tail, 8 count, 12 msdu chain, 16 win, 18 last sn,
-+ * 20 ref sn, 22 amsdu, 23 flag, 24 state, 25 band */
-+
 +/* Fixed BA mutex: locked helpers never acquire it recursively. */
 +NPU_HOT int ba_transaction_begin(u32 *flags)
 +{
@@ -487,16 +481,16 @@ diff --git a/npu_wifi_ba.c b/npu_wifi_ba.c
 +void ba_flush_all(u32 band)
 +{
 +	ba_scan_band(band, 1);
-+}
-+
-+#endif /* WIFI_KITE */
+ }
+ 
+ #endif /* WIFI_KITE */
 diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
 --- a/npu_wifi_rx.c
 +++ b/npu_wifi_rx.c
 @@ -190,313 +190,274 @@
--				     u32 band)
--{
--	u32 *entry, e, node;
+ 				     u32 band)
+ {
+ 	u32 *entry, e, node;
 -	u32 sn, last, win, cnt;
 -	u32 pool = 1;
 -	u16 idx = 0xFFFF;
@@ -804,12 +798,6 @@ diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
 -	*(u16 *)(e + 20) = pn.sn;
 -	*(u8 *)(e + 23) = 0;
 -	return -1;
--}
--#define kite_rx_classify	kite_classify_fast
--#else
-+				     u32 band)
-+{
-+	u32 *entry, e, node;
 +	u32 sn, last, win, cnt, flags;
 +	u32 pool = 1;
 +	u16 idx = 0xFFFF;
@@ -1078,16 +1066,16 @@ diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
 +								 u32 len, u32 band)
 +{
 +	return kite_classify(buf_id, len, band);
-+}
-+#define kite_rx_classify	kite_classify_fast
-+#else
+ }
+ #define kite_rx_classify	kite_classify_fast
+ #else
 diff --git a/npu_wifi_init.c b/npu_wifi_init.c
 --- a/npu_wifi_init.c
 +++ b/npu_wifi_init.c
 @@ -92,557 +92,426 @@
--	return 1;
--}
--
+ 	return 1;
+ }
+ 
 -void __attribute__((noinline)) wifi_reset_ba_entry(u32 dir, u32 wcid)
 -{
 -	u32 i, entry_addr;
@@ -1639,12 +1627,6 @@ diff --git a/npu_wifi_init.c b/npu_wifi_init.c
 -		else
 -			hw_mutex_unlock(ba_mutex_2g);
 -	}
--}
--
--void __attribute__((noinline)) npu_set_wait_state(u32 port, u8 state)
-+	return 1;
-+}
-+
 +int __attribute__((noinline)) wifi_reset_ba_entry(u32 dir, u32 wcid)
 +{
 +	u32 i, flags, *entry, addr;
@@ -2065,16 +2047,16 @@ diff --git a/npu_wifi_init.c b/npu_wifi_init.c
 +	}
 +	ba_transaction_end(flags);
 +	return 1;
-+}
-+
-+void __attribute__((noinline)) npu_set_wait_state(u32 port, u8 state)
+ }
+ 
+ void __attribute__((noinline)) npu_set_wait_state(u32 port, u8 state)
 diff --git a/npu_wifi.h b/npu_wifi.h
 --- a/npu_wifi.h
 +++ b/npu_wifi.h
 @@ -230,43 +230,46 @@
--u32 reorder_node_alloc(u32 band, u32 *pool_type, u16 *idx_out);
--int pkt_enqueue_bridge(u32 buf_id, u32 pkt_len, u32 hdr,
--		       u32 band, u32 bss);
+ u32 reorder_node_alloc(u32 band, u32 *pool_type, u16 *idx_out);
+ int pkt_enqueue_bridge(u32 buf_id, u32 pkt_len, u32 hdr,
+ 		       u32 band, u32 bss);
 -void ba_flush_entry(u32 *entry);
 -void ba_indicate_le_seq(u32 *entry, u32 seq);
 -u32 ba_seq_scan(u32 *entry, u32 seq);
@@ -2112,12 +2094,6 @@ diff --git a/npu_wifi.h b/npu_wifi.h
 -void __attribute__((noinline)) npu_set_band0_on_cpu(u32 val);
 -void __attribute__((noinline)) npu_set_bar_info(u32 band, u32 packed);
 -void __attribute__((noinline)) npu_set_ba_entry(u32 band, u32 packed);
--void __attribute__((noinline)) npu_set_wait_state(u32 port, u8 state);
--int __attribute__((noinline)) npu_set_rxd_init(u32 ring_size, u32 band);
--
-+u32 reorder_node_alloc(u32 band, u32 *pool_type, u16 *idx_out);
-+int pkt_enqueue_bridge(u32 buf_id, u32 pkt_len, u32 hdr,
-+		       u32 band, u32 bss);
 +int ba_transaction_begin(u32 *flags);
 +void ba_transaction_end(u32 flags);
 +u32 *ba_entry_lookup(u32 band, u32 wcid, u32 tid);
@@ -2158,16 +2134,16 @@ diff --git a/npu_wifi.h b/npu_wifi.h
 +void __attribute__((noinline)) npu_set_band0_on_cpu(u32 val);
 +int __attribute__((noinline)) npu_set_bar_info(u32 band, u32 packed);
 +int __attribute__((noinline)) npu_set_ba_entry(u32 band, u32 packed);
-+void __attribute__((noinline)) npu_set_wait_state(u32 port, u8 state);
-+int __attribute__((noinline)) npu_set_rxd_init(u32 ring_size, u32 band);
-+
+ void __attribute__((noinline)) npu_set_wait_state(u32 port, u8 state);
+ int __attribute__((noinline)) npu_set_rxd_init(u32 ring_size, u32 band);
+ 
 diff --git a/npu_wifi_kite.c b/npu_wifi_kite.c
 --- a/npu_wifi_kite.c
 +++ b/npu_wifi_kite.c
 @@ -251,80 +251,77 @@
--
--int wifi_mail_set_ba_win_size(u32 *msg)
--{
+ 
+ int wifi_mail_set_ba_win_size(u32 *msg)
+ {
 -	npu_set_ba_entry(msg[0] & 0xF, msg[2]);
 -	return 1;
 -}
@@ -2242,12 +2218,6 @@ diff --git a/npu_wifi_kite.c b/npu_wifi_kite.c
 -{
 -	npu_set_bar_info(msg[0] & 0xF, msg[2]);
 -	return 1;
--}
--
--int wifi_mail_set_fast_flag_cmd(u32 *msg)
-+
-+int wifi_mail_set_ba_win_size(u32 *msg)
-+{
 +	return npu_set_ba_entry(msg[0] & 0xF, msg[2]);
 +}
 +
@@ -2319,6 +2289,6 @@ diff --git a/npu_wifi_kite.c b/npu_wifi_kite.c
 +int wifi_mail_set_bar_info_cmd(u32 *msg)
 +{
 +	return npu_set_bar_info(msg[0] & 0xF, msg[2]);
-+}
-+
-+int wifi_mail_set_fast_flag_cmd(u32 *msg)
+ }
+ 
+ int wifi_mail_set_fast_flag_cmd(u32 *msg)

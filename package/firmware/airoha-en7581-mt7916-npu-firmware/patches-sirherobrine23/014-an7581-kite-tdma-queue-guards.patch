@@ -2,10 +2,10 @@ diff --git a/npu_tdma.c b/npu_tdma.c
 --- a/npu_tdma.c
 +++ b/npu_tdma.c
 @@ -510,267 +510,272 @@
--void tdma_tx_init(void)
--{
--	u32 ring = sram_buf_alloc(132);
--
+ void tdma_tx_init(void)
+ {
+ 	u32 ring = sram_buf_alloc(132);
+ 
 -	REG32(TDMA_TX_RING0_BASE) = ring & 0x1FFFFFFF;
 -#ifdef WIFI_EAGLE
 -	REG32(TDMA_TX_RING0_CFG) = 0x800;
@@ -265,14 +265,6 @@ diff --git a/npu_tdma.c b/npu_tdma.c
 -#endif
 -	}
 -	if (tdma_tx_counting())
--		(*(tdma_stats_base(band) + 79))++;
--	if (pkt_len < 60) {
--		npu_memset((void *)(buf_addr + pkt_len), 0, 60 - pkt_len);
--		pkt_len = 60;
-+void tdma_tx_init(void)
-+{
-+	u32 ring = sram_buf_alloc(132);
-+
 +	/* Do not program DMA with an unallocated ring. */
 +	if (!ring)
 +		return;
@@ -537,18 +529,18 @@ diff --git a/npu_tdma.c b/npu_tdma.c
 +#endif
 +	}
 +	if (tdma_tx_counting() && tdma_stats_base(band))
-+		(*(tdma_stats_base(band) + 79))++;
-+	if (pkt_len < 60) {
-+		npu_memset((void *)(buf_addr + pkt_len), 0, 60 - pkt_len);
-+		pkt_len = 60;
+ 		(*(tdma_stats_base(band) + 79))++;
+ 	if (pkt_len < 60) {
+ 		npu_memset((void *)(buf_addr + pkt_len), 0, 60 - pkt_len);
+ 		pkt_len = 60;
 diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
 --- a/npu_wifi_fwd.c
 +++ b/npu_wifi_fwd.c
 @@ -80,216 +80,248 @@
--	}
--	return 0;
--}
--
+ 	}
+ 	return 0;
+ }
+ 
 -/* ================================================================
 - * Packet forwarding engine: 1 when the ring is full
 - * ================================================================ */
@@ -757,14 +749,6 @@ diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
 -	}
 -
 -	if (!base || !(*(volatile u8 *)(base + (u32)ridx * 12 + 8) & 1)) {
--		wifi_cnt_inc(cb, 152);
--		return;
--	}
--
-+	}
-+	return 0;
-+}
-+
 +/* Queue mutex 10 is also used by the PPE return ISR. Prevent
 + * same-hart re-entry while acquiring or holding it. */
 +static int pinode_lock(u32 *flags)
@@ -1005,18 +989,18 @@ diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
 +
 +	if (band > 1 || !base || ridx >= RXNODE_RING_SIZE ||
 +	    !(*(volatile u8 *)(base + (u32)ridx * 12 + 8) & 1)) {
-+		wifi_cnt_inc(cb, 152);
-+		return;
-+	}
-+
+ 		wifi_cnt_inc(cb, 152);
+ 		return;
+ 	}
+ 
 diff --git a/npu_hostadpt.c b/npu_hostadpt.c
 --- a/npu_hostadpt.c
 +++ b/npu_hostadpt.c
 @@ -164,65 +164,61 @@
--		return -1;
--	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
--#endif
--	if (wifi_debug_flags & 4) {
+ 		return -1;
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ #endif
+ 	if (wifi_debug_flags & 4) {
 -		u32 *ctr;
 -		if (band == 1)
 -			ctr = (u32 *)(counter_base_5g + 140);
@@ -1074,14 +1058,6 @@ diff --git a/npu_hostadpt.c b/npu_hostadpt.c
 -
 -		if (*(u8 *)(ring_base + check_idx * 24) & 1) {
 -			if (wifi_debug_flags & 4)
--				(*(u32 *)(counter_base_5g + 0xEC))++;
--			if (idx != 0)
--				REG32(HOSTADPT_RX_DMA_IDX(1)) = idx - 1;
--			else
-+		return -1;
-+	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
-+#endif
-+	if (wifi_debug_flags & 4) {
 +		u32 base = band == 1 ? counter_base_5g :
 +			   band == 0 ? counter_base_2g : counter_base_tri;
 +		if (base)
@@ -1135,7 +1111,7 @@ diff --git a/npu_hostadpt.c b/npu_hostadpt.c
 +
 +		if (*(u8 *)(ring_base + check_idx * 24) & 1) {
 +			if ((wifi_debug_flags & 4) && counter_base_5g)
-+				(*(u32 *)(counter_base_5g + 0xEC))++;
-+			if (idx != 0)
-+				REG32(HOSTADPT_RX_DMA_IDX(1)) = idx - 1;
-+			else
+ 				(*(u32 *)(counter_base_5g + 0xEC))++;
+ 			if (idx != 0)
+ 				REG32(HOSTADPT_RX_DMA_IDX(1)) = idx - 1;
+ 			else
