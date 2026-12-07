@@ -273,3 +273,7 @@ Run 47757020591 failed at target/linux for both providers after successful toolc
 ## First confirmed shared kernel patch blocker (S18b)
 
 Kernel patch preflight run 47765875573 rejected three hunks of 995-01 (airoha_npu.c #4 and airoha_offload.h #2/#3). The patch has been regenerated with full contextual hunks and updated offsets using the reconstructed post-994 sources. Its intended source output is unchanged, verified by exact text replay; the next mailbox patch still matches. A fresh full GNU patch preflight is required before image compilation. No firmware behavior or r11 cache revision changed.
+
+## Full kernel patch preflight passed (S18c)
+
+[Run 47767721389](https://github.com/Li-tian-suo/ponwrt/actions/runs/47767721389) succeeded at `97c58eb7da3845ed3b4f410ffdd10c0c8fd2a17b`. The Linux 6.18.60 archive checksum matched and the full GNU patch replay applied 790 patches (233 backport, 285 pending, 75 hack, 197 Airoha platform); 17 successful fuzz notices, zero failed hunks. The corrected 995-01 and subsequent patches passed. Evidence artifact 16037107697. This establishes patch preparation only, not kernel compilation or hardware operation. The next manual image validation should select both providers on current master, not re-run the old failed commit.

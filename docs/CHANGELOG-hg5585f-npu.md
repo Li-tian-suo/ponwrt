@@ -267,3 +267,9 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Changes: 按 v6.18.60 和选定前置补丁重构 994 后的两个文件，为 995-01 重新生成 10 个 unified diff hunk（正常 5 行首尾上下文，文件尾除外），更新行号。避免原纯插入 hunk 的不平衡上下文及 GNU patch 模糊匹配。旧/新补丁在重构文件上的预期输出逐字相同；不改变 Provider C 语义、r11、Release 18、DTB 或原厂 98K 固件。
 - Verification: 57 个相关前置/旧 hunk 文本重放；新 10 个 hunk 重放结果完全相等；随后 995 mailbox doorbell 的 2 个 hunk 仍可文本匹配。真实 GNU patch 失败有 CI 日志证据；修复后的全量 GNU patch 尚未执行，短上下文为推断的具体格式原因，需重跑 kernel preflight。未启动整包编译或刷机。
 - Rollback: revert 本提交恢复旧 995-01（已知 prepare 失败）；不回退 RV32 修订。
+
+### 2026-12-07 / S18c / 完整内核补丁验证通过
+- Validated commit: `97c58eb7da3845ed3b4f410ffdd10c0c8fd2a17b`；实际 [kernel preflight run 47767721389](https://github.com/Li-tian-suo/ponwrt/actions/runs/47767721389)，job 146456670810，success。Linux 6.18.60 tarball SHA256 校验 OK，14:56:24（UTC+8）完成 GNU patch 重放。
+- Evidence: 统计真实日志 Applying 行：generic backport 233、pending 285、hack 75、Airoha platform 197，共 790；17 条 fuzz 成功记录，0 个 FAILED hunk。995-01、995、996、998 系列与最后 999 全部通过。Artifact 16037107697。fuzz 不等于语义/编译验证。
+- Gate: S17 r11 standalone RV32 已通过，S18 kernel-patch preflight 已通过，允许重新执行手动 both 整包构建；保留原厂 98K 默认、实验 r11、Release 18、ITB 和 V=s 详细日志。双 Provider 整包编译及实机尚未通过；不使用旧失败 run 的 Re-run。此次仅记录证据，不改源码、配置或 CI，不触发新任务，不刷机。
+- Rollback: revert 本记录提交即可，995-01 修复保留。
