@@ -249,3 +249,7 @@ R5 uses a nine-patch manifest and separate cache. No cloud build or flash.
 ## Local firmware hardening revision r10 (S15b)
 
 014 rejects an unallocated TDMA ring, orders initialization before enable, checks the packet-buffer base and optional counter blocks, and protects whole-frame queue mutex 10 against same-hart PPE ISR re-entry. Producer/consumer queue indices and readiness accesses are guarded. No unverified DMA reset or PPE metadata mapping is added. Initial host handshake and hardware return generation semantics remain validation gates.
+
+## Static review checkpoint (S16, r10)
+
+All 14 ordered firmware patches (50 hunks over 10 pinned source files) were replayed by exact text/context matching, not by running Git or a C compiler. The build script now supports `--check-only` to perform the actual sequential Git patch checks without compiling or changing the firmware cache. It also checks the package manifest and pinned revision, and rejects linked stack extents outside the upstream 2 MiB DRAM layout before accepting binaries. This script has not yet been executed. The existing Kite PPE metadata capability remains explicitly unsupported; do not invent a FOE/CRSN mapping. The next gate is RV32 compilation, then both provider image builds, not an indefinite extension of static fixes.

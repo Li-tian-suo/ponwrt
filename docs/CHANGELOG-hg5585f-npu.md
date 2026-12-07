@@ -226,3 +226,11 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Verification: 三文件精确重放 14 个相关前置 hunk、新增 3 个 hunk，文本一致。未执行 C/RV32 编译或硬件测试。
 - Risks/open: TDMA PPE return 的陈旧/重复事件仍不能凭 ID bitmap 证明代际所有权；不猜测硬件 drain/reset 或 FOE hash/CRSN。Host 初始等待保留以避免未经验证的启动时序回归；运行时 DMA 超时由 013 隔离。实际 IRQ/锁顺序、SRAM/BSS、ABI 与性能待编译和实机验证。
 - Rollback: 整组 revert，恢复 r9/十三补丁 manifest/Release 16 并重建匹配 pair。
+
+### 2026-12-07 / S16 / 静态审查收尾与编译门禁（r10 不变）
+- Base: `054550bb28154e40e17e5eb4e6919f449639539e`；固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。
+- Changes: build script 增加 --check-only（固定上游、逐补丁 git apply --check/apply，退出前不编译、不更新缓存），检查 Makefile 的有序 manifest 和 upstream SHA；真实构建增加 ELF __stack_base/__stack7 地址及 8×16KiB stack extent 校验。固件源码、Provider、Release、r10 缓存内容不改；手动 CI 不改。
+- Verification: 从十个原始 Git 提交取回完整 001–014 新增补丁，核对新增文件行数；十个固定上游源文件按顺序精确重放 50/50 hunk，核对旧/新行数及唯一上下文；旧 BA helper 不再出现；全量 manifest 14/14、r10 三处一致、CI 仅 workflow_dispatch。reorder index 全部为 u16，匹配 010 指针类型。SRAM 表全部列出区域按 32 字节上取整 417824 B/491520 B（理论余量 73696 B，不含未列出的默认区；不是运行时占用）。
+- PPE/ABI: 复核 144 MT76 patch，Kite metadata_available=0、flow_learning=unsupported；无已验证 FOE hash/CRSN 传递，不引入推测映射。24MiB pkt reserve 覆盖 5600×4096 B，98K 默认选项保留。不可据此宣称完整 Wi-Fi PPE 流学习实现。
+- Gate: 静态阶段结束。下一步先运行 --check-only 和单独 RV32 build，再验证两种 OpenWrt provider；真实 git apply/编译、链接空间、Host ACK、IRQ/DMA/PPE 返回代际和硬件行为尚未验证。本次未执行新脚本、未启动 CI、未刷机。
+- Rollback: revert 本审查/脚本提交，无需改变固件 r10 manifest。

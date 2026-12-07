@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Build a pinned experimental firmware pair; no changes to vendor files.
 set -euo pipefail
+check_only=0
+case "${1:-}" in
+  "") ;;
+  --check-only) check_only=1; shift ;;
+  *) echo "Usage: $0 [--check-only]" >&2; exit 2 ;;
+esac
+[ "$#" -eq 0 ] || { echo "Usage: $0 [--check-only]" >&2; exit 2; }
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rev=8872070fc3859fe45b41af8acc72be2553ecce71
 dl="${DL_DIR:-$root/dl}"
@@ -24,8 +31,20 @@ patches=(
   013-an7581-kite-host-dma-timeout.patch
   014-an7581-kite-tdma-queue-guards.patch
 )
+# The package and this script must consume identical ordered patches.
+pkg="$root/package/firmware/airoha-en7581-mt7916-npu-firmware/Makefile"
+declared="$(sed -n 's/^NPU_ALT_PATCHES:=//p' "$pkg")"
+[ "$declared" = "${patches[*]}" ] || { echo "NPU patch manifest mismatch" >&2; exit 1; }
+grep -qx "NPU_ALT_REV:=$rev" "$pkg"
+for patch in "${patches[@]}"; do
+  test -s "$patchdir/$patch"
+done
 cross="${CROSS:-riscv64-unknown-elf-}"
-command -v "${cross}gcc" >/dev/null || { echo "Install gcc-riscv64-unknown-elf and binutils-riscv64-unknown-elf" >&2; exit 1; }
+if [ "$check_only" -eq 0 ]; then
+  for tool in gcc nm; do
+    command -v "${cross}$tool" >/dev/null || { echo "Install gcc-riscv64-unknown-elf and binutils-riscv64-unknown-elf" >&2; exit 1; }
+  done
+fi
 tmp="$(mktemp -d "$dl/.sirherobrine23-build.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 git init -q "$tmp/src"
@@ -36,7 +55,21 @@ for patch in "${patches[@]}"; do
   git -C "$tmp/src" apply --check "$patchdir/$patch"
   git -C "$tmp/src" apply "$patchdir/$patch"
 done
+if [ "$check_only" -eq 1 ]; then
+  echo "Pinned source and ${#patches[@]} ordered patches checked; no firmware built."
+  exit 0
+fi
 make -C "$tmp/src" SOC=AN7581 WIFI=MT7916 CLANKER=0 NPUDBG=0 MAILTRACE=0 PROF=0 CROSS="$cross" GITREV="${rev:0:7}" OUTPUT="$tmp/output" all
+# The upstream linker declares 8 stacks outside the file-backed sections.
+# Check the actual linked stack extent before accepting either binary.
+elf="$tmp/src/build/AN7581_MT7916/firmware.elf"
+symbols="$tmp/symbols.txt"
+"${cross}nm" -n "$elf" > "$symbols"
+stack_top="$(awk '$3 == "__stack7" { print $1 }' "$symbols")"
+stack_base="$(awk '$3 == "__stack_base" { print $1 }' "$symbols")"
+[[ "$stack_top" =~ ^[0-9a-fA-F]+$ && "$stack_base" =~ ^[0-9a-fA-F]+$ ]] || { echo "Missing stack symbols" >&2; exit 1; }
+(( 16#$stack_base >= 0x84000000 && 16#$stack_top <= 0x84200000 &&
+   16#$stack_top - 16#$stack_base == 8 * 0x4000 )) || { echo "NPU linked stack extent exceeds DRAM layout" >&2; exit 1; }
 cd "$tmp/output"
 test -s an7581_mt7916_npu_rv32.bin
 test -s an7581_mt7916_npu_data.bin
