@@ -1,0 +1,70 @@
+name: HG5585F NPU RV32 preflight
+on:
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: "Only check the pinned source and patch series"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: hg5585f-npu-rv32-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rv32:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Record source and check script syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p validation
+          git rev-parse HEAD > validation/source.commit
+          bash -n scripts/build-sirherobrine23-npu.sh
+          printf '%s\n' 'AN7581 MT7916 CLANKER=0' > validation/target
+          sha256sum scripts/build-sirherobrine23-npu.sh > validation/build-script.sha256
+      - name: Apply all patches to pinned upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build-sirherobrine23-npu.sh --check-only 2>&1 | tee validation/patch-check.log
+      - name: Install bare-metal RV32 tools
+        if: ${{ !inputs.check_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf
+          riscv64-unknown-elf-gcc --version > validation/toolchain.txt
+          riscv64-unknown-elf-ld --version >> validation/toolchain.txt
+      - name: Compile and link experimental NPU firmware
+        if: ${{ !inputs.check_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DL_DIR="$RUNNER_TEMP/npu-rv32"
+          bash scripts/build-sirherobrine23-npu.sh 2>&1 | tee validation/rv32-build.log
+          mapfile -t results < <(find "$DL_DIR" -mindepth 1 -maxdepth 1 -type d -name 'sirherobrine23-clankernpu-*')
+          test "${#results[@]}" -eq 1
+          result="${results[0]}"
+          (cd "$result" && sha256sum -c SHA256SUMS)
+          cp "$result/source.commit" validation/upstream.commit
+          cp "$result/source.patches.sha256" validation/
+          cp "$result/SHA256SUMS" validation/firmware.sha256
+          (cd "$result" && wc -c en7581_mt7916_npu_rv32.bin en7581_mt7916_npu_data.bin) > validation/firmware-sizes.txt
+          printf '%s\n' 'rv32-build-passed' > validation/result
+      - name: Upload validation evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hg5585f-npu-rv32-validation
+          path: validation/
+          if-no-files-found: warn
+          retention-days: 7

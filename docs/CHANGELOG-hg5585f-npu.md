@@ -234,3 +234,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - PPE/ABI: 复核 144 MT76 patch，Kite metadata_available=0、flow_learning=unsupported；无已验证 FOE hash/CRSN 传递，不引入推测映射。24MiB pkt reserve 覆盖 5600×4096 B，98K 默认选项保留。不可据此宣称完整 Wi-Fi PPE 流学习实现。
 - Gate: 静态阶段结束。下一步先运行 --check-only 和单独 RV32 build，再验证两种 OpenWrt provider；真实 git apply/编译、链接空间、Host ACK、IRQ/DMA/PPE 返回代际和硬件行为尚未验证。本次未执行新脚本、未启动 CI、未刷机。
 - Rollback: revert 本审查/脚本提交，无需改变固件 r10 manifest。
+
+### 2026-12-07 / S17 / 独立 RV32 验证入口（r10 不变）
+- Base: `1212c433c138c8c291ceb8ab53fd9c940f5d746d`。
+- Changes: 新增 `.github/workflows/hg5585f-npu-rv32.yml` 手动 workflow，仅固定上游补丁检查及裸机 AN7581/MT7916 RV32 编译链接，不运行 feeds、OpenWrt 或刷机；支持 check_only，默认完整 RV32 验证。只上传源码提交、patch manifest、工具链版本、编译日志、二进制长度及 SHA256，不发布二进制。
+- Verification: workflow 文本检查确认仅 workflow_dispatch，默认不自动排队；核对现有 build script 的 --check-only 与输出缓存目录格式。当前本地环境无 GitHub DNS、无 GNU RV32 交叉工具链，未能执行真实 git apply/编译。GitHub 当前连接无新 workflow dispatch 接口，尚未触发该任务。
+- Gate: 手动触发独立 RV32 workflow，取得实际日志后再修复编译错误或进入双 Provider OpenWrt 构建。未改动固件、Release、原厂 98K 或既有整包工作流。
+- Rollback: revert 本提交，移除独立工作流及对应文档。

@@ -253,3 +253,7 @@ R5 uses a nine-patch manifest and separate cache. No cloud build or flash.
 ## Static review checkpoint (S16, r10)
 
 All 14 ordered firmware patches (50 hunks over 10 pinned source files) were replayed by exact text/context matching, not by running Git or a C compiler. The build script now supports `--check-only` to perform the actual sequential Git patch checks without compiling or changing the firmware cache. It also checks the package manifest and pinned revision, and rejects linked stack extents outside the upstream 2 MiB DRAM layout before accepting binaries. This script has not yet been executed. The existing Kite PPE metadata capability remains explicitly unsupported; do not invent a FOE/CRSN mapping. The next gate is RV32 compilation, then both provider image builds, not an indefinite extension of static fixes.
+
+## Standalone RV32 validation (S17)
+
+Run the manual **HG5585F NPU RV32 preflight** workflow before any OpenWrt image build. Leave `check_only` unchecked to compile and link the experimental AN7581/MT7916 firmware; check it to run only the pinned patch series. The job uploads evidence (source revision, toolchain, patch/firmware hashes, sizes and logs), not firmware binaries. The `rv32-build-passed` marker only establishes successful standalone compilation, not OpenWrt or hardware compatibility. This workflow has not been run at the time of its introduction.
