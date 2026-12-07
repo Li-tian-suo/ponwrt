@@ -273,3 +273,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Evidence: 统计真实日志 Applying 行：generic backport 233、pending 285、hack 75、Airoha platform 197，共 790；17 条 fuzz 成功记录，0 个 FAILED hunk。995-01、995、996、998 系列与最后 999 全部通过。Artifact 16037107697。fuzz 不等于语义/编译验证。
 - Gate: S17 r11 standalone RV32 已通过，S18 kernel-patch preflight 已通过，允许重新执行手动 both 整包构建；保留原厂 98K 默认、实验 r11、Release 18、ITB 和 V=s 详细日志。双 Provider 整包编译及实机尚未通过；不使用旧失败 run 的 Re-run。此次仅记录证据，不改源码、配置或 CI，不触发新任务，不刷机。
 - Rollback: revert 本记录提交即可，995-01 修复保留。
+
+### 2026-12-07 / S19a / 98K 对照与 Kite Host DMA 清除等待（r12）
+- Base: `aa9c773e7b28ccc183f5e49044d018ed336d263f`；双 Provider Actions run 47771565590 两 job 均 success。实机 98K 5 GHz open AP 认证/关联/授权通过，15 秒 NPU RX descriptors Band0 +506、Band1 +662；r11 为 0/0，Band1 累计 52，Host producer=consumer=52，两个 station 列表为空。98K 2.4 GHz 客户端关联、转发卸载及吞吐未验证；两次采样背景流量不完全一致。
+- Reference: 原始 98K RV32 blob 0033f6c819998df58516a4634c964cca83129706，98260 B，文件偏移 0x3a6e..0x3aaa 的 DMA 函数采用通道位轮询后写位掩码到 0x1fb30204。上游 host_out_wait 同样轮询后写 8。尚未完整反汇编修复后的固件或证明 MMIO 延迟。
+- Changes: 新增 015，Kite Channel 3 stale completion 写后有限轮询取代单次 readback，保留未确认完成永久隔离及 source ID 所有权；NDBG 40..45 记录 submit/complete/stale/clear-fail/timeout/poison-drop。复用上游 SRAM debug block，不改变 ABI/layout、98K、DTB、Linux driver、BA 或 TDMA。缓存 r12、Release 19、15 补丁 manifest 与 CI 同步。
+- Verification: 固定上游两目标文件重放 3 个前置 hunk，核对新补丁上下文与 hunk 行数；未实际 git apply、RV32 编译、刷机或验证 W1C、轮询时长、NDBG host mapping。此为候选修复，尚未证实 poison 为故障根因。NDBG 计数基于单 hart 所有权假设；不通过命令区写入或清除。
+- Rollback: 原子 revert 本提交恢复 r11/Release 18/14 补丁 manifest 和 CI；保留已经正常工作的 98K。先完成静态审查，再由用户确认手动编译；不自动触发。
