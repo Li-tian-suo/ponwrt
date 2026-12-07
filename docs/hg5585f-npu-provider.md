@@ -269,3 +269,7 @@ The standalone [RV32 run 47754268483](https://github.com/Li-tian-suo/ponwrt/acti
 ## Shared kernel failure diagnosis (S18a)
 
 Run 47757020591 failed at target/linux for both providers after successful toolchain builds. The quiet log does not expose the first kernel error. The manual HG5585F kernel patch preflight workflow checks the repository-pinned kernel tarball hash, overlays files and calls the existing patch-kernel.sh in the generic backport/pending/hack and Airoha platform order. It uploads logs and reject files and does not compile the toolchain, kernel or images. The next image build also uses V=s. No root cause is claimed until the actual reject or verbose compiler error is available.
+
+## First confirmed shared kernel patch blocker (S18b)
+
+Kernel patch preflight run 47765875573 rejected three hunks of 995-01 (airoha_npu.c #4 and airoha_offload.h #2/#3). The patch has been regenerated with full contextual hunks and updated offsets using the reconstructed post-994 sources. Its intended source output is unchanged, verified by exact text replay; the next mailbox patch still matches. A fresh full GNU patch preflight is required before image compilation. No firmware behavior or r11 cache revision changed.

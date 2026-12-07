@@ -261,3 +261,9 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Changes: 增加独立手动 kernel patch preflight：读取仓库 kernel version/hash、校验官方 tarball、按 OpenWrt overlay 与 backport/pending/hack/platform 顺序调用原 scripts/patch-kernel.sh，失败保存日志和 .rej。不安装交叉编译器、不构建 OpenWrt、不刷机。整包工作流的 make 增加 V=s，防止隐藏下一次首个错误。不改任何 NPU/内核补丁、r11/Release 18 或默认 Provider。
 - Verification: 对照 include/quilt.mk、include/target.mk、include/kernel.mk、rules.mk 的顺序及 CP flags。脚本/新 CI 尚未实际运行；GitHub 连接不支持新任务 dispatch，须手动运行诊断。若补丁 replay 通过，需继续真实 kernel config/build 的详细日志定位；不将 preflight 当作 kernel compile。
 - Rollback: revert 本诊断提交，移除诊断入口并恢复原构建日志级别。
+
+### 2026-12-07 / S18b / 995-01 内核补丁上下文修正
+- Base: `d840d34599fe0c5f19f117e39bf5d77140f2d76f`。实际 kernel preflight [47765875573](https://github.com/Li-tian-suo/ponwrt/actions/runs/47765875573)，job 146450806393，失败时间 14:42:39（UTC+8）。此前各 generic 及 platform patch 至 994 应用成功；995-01 的 airoha_npu.c hunk #4 (614) 和 airoha_offload.h hunk #2 (310)、#3 (369) 被 GNU patch 拒绝；reject artifact 16036676238。995-01 是已确认首个内核 prepare 阻塞；后续 patch 尚未验证。
+- Changes: 按 v6.18.60 和选定前置补丁重构 994 后的两个文件，为 995-01 重新生成 10 个 unified diff hunk（正常 5 行首尾上下文，文件尾除外），更新行号。避免原纯插入 hunk 的不平衡上下文及 GNU patch 模糊匹配。旧/新补丁在重构文件上的预期输出逐字相同；不改变 Provider C 语义、r11、Release 18、DTB 或原厂 98K 固件。
+- Verification: 57 个相关前置/旧 hunk 文本重放；新 10 个 hunk 重放结果完全相等；随后 995 mailbox doorbell 的 2 个 hunk 仍可文本匹配。真实 GNU patch 失败有 CI 日志证据；修复后的全量 GNU patch 尚未执行，短上下文为推断的具体格式原因，需重跑 kernel preflight。未启动整包编译或刷机。
+- Rollback: revert 本提交恢复旧 995-01（已知 prepare 失败）；不回退 RV32 修订。

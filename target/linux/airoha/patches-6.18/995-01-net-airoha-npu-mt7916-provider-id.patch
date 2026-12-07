@@ -18,7 +18,9 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 ---
 --- a/drivers/net/ethernet/airoha/airoha_npu.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu.c
-@@ -525,7 +525,7 @@
+@@ -523,11 +523,11 @@
+ 				   void *data, int data_len, gfp_t gfp)
+ {
  	struct wlan_mbox_data *wlan_data;
  	int err, len;
  
@@ -27,17 +29,36 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
  	    func_id == WLAN_FUNC_GET_WAIT_NPU_VERSION)
  		return -EOPNOTSUPP;
  
-@@ -577,3 +577,3 @@
+ 	len = sizeof(*wlan_data) + data_len;
+ 	wlan_data = kzalloc(len, gfp);
+@@ -577,11 +577,11 @@
+ 	err = airoha_npu_wlan_msg_send(npu, 1, cmd, &val, sizeof(val),
+ 				       GFP_KERNEL);
+ 	if (err)
+ 		return err;
+ 
 -	if (!npu->mt7916_rx_only &&
 +	if (!npu->mt7916_rx_only && !npu->mt7916_kite &&
  	    of_property_match_string(npu->dev->of_node, "memory-region-names",
  				     "tx-bufid") >= 0) {
-@@ -596,3 +596,3 @@
+ 		cmd = WLAN_FUNC_SET_WAIT_TX_BUF_CHECK_ADDR;
+ 		err = airoha_npu_wlan_set_reserved_memory(npu, 0, "tx-bufid",
+ 							  cmd);
+@@ -592,11 +592,11 @@
+ 	cmd = WLAN_FUNC_SET_WAIT_PKT_BUF_ADDR;
+ 	err = airoha_npu_wlan_set_reserved_memory(npu, 0, "pkt", cmd);
+ 	if (err)
+ 		return err;
+ 
 -	if (!npu->mt7916_rx_only &&
 +	if (!npu->mt7916_rx_only && !npu->mt7916_kite &&
  	    of_property_match_string(npu->dev->of_node, "memory-region-names",
  				     "tx-pkt") >= 0) {
-@@ -614,5 +614,88 @@
+ 		cmd = WLAN_FUNC_SET_WAIT_TX_PKT_BUF_ADDR;
+ 		err = airoha_npu_wlan_set_reserved_memory(npu, 0, "tx-pkt",
+ 							  cmd);
+@@ -620,10 +620,93 @@
+ 
  	npu->wlan_mem_initialized = true;
  	return 0;
  }
@@ -126,7 +147,13 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +}
 +
  static u32 airoha_npu_wlan_queue_addr_get(struct airoha_npu *npu, int qid,
-@@ -873,7 +956,8 @@
+ 					  bool xmit)
+ {
+ 	if (xmit)
+ 		return REG_TX_BASE(qid + 2);
+@@ -871,12 +954,13 @@
+ 
+ 	err = airoha_npu_run_firmware(dev, base, &res);
  	if (err)
  		return err;
  
@@ -137,12 +164,24 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +		return err;
  	if (npu->mt7916_rx_only) {
  		npu->hostadpt_desc =
-@@ -912,2 +996,4 @@
+ 			dmam_alloc_coherent(dev, AIROHA_NPU_HOSTADPT_TOTAL_BYTES,
+ 					    &npu->hostadpt_desc_dma, GFP_KERNEL);
+ 		if (!npu->hostadpt_desc)
+@@ -914,10 +998,12 @@
+ 
+ 	if (npu->mt7916_rx_only) {
+ 		dev_info(dev,
+ 			 "MT7916 98K RX-only NPU booted (hostadpt=%pad)\n",
  			 &npu->hostadpt_desc_dma);
 +	} else if (npu->mt7916_kite) {
 +		dev_info(dev, "MT7916 Kite NPU booted\n");
  	} else if (!airoha_npu_wlan_msg_get(npu, 0,
-@@ -942,6 +1028,7 @@
+ 					    WLAN_FUNC_GET_WAIT_NPU_VERSION,
+ 					    &val, sizeof(val), GFP_KERNEL)) {
+ 		npu->fw_version = val;
+ 		npu->fw_version_valid = true;
+@@ -942,10 +1028,11 @@
+ 
  MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_DATA);
  MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_RV32);
  MODULE_FIRMWARE(NPU_EN7581_7916_FIRMWARE_DATA);
@@ -150,13 +189,25 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +MODULE_FIRMWARE("airoha/en7581_MT7916_npu_provider");
  MODULE_FIRMWARE(NPU_EN7581_7996_FIRMWARE_DATA);
  MODULE_FIRMWARE(NPU_EN7581_7996_FIRMWARE_RV32);
+ MODULE_FIRMWARE(NPU_AN7583_FIRMWARE_DATA);
+ MODULE_FIRMWARE(NPU_AN7583_FIRMWARE_RV32);
+ MODULE_LICENSE("GPL");
 --- a/include/linux/soc/airoha/airoha_offload.h
 +++ b/include/linux/soc/airoha/airoha_offload.h
-@@ -223,2 +223,3 @@
+@@ -226,10 +226,11 @@
+ 	void *hostadpt_desc;
+ 	dma_addr_t hostadpt_desc_dma;
+ 	void *hostadpt_buf[AIROHA_NPU_HOSTADPT_NUM_RINGS];
+ 	dma_addr_t hostadpt_buf_dma[AIROHA_NPU_HOSTADPT_NUM_RINGS];
  	bool mt7916_rx_only;
 +	bool mt7916_kite;
  	bool wlan_mem_initialized;
-@@ -309,5 +310,10 @@
+ 
+ 	struct {
+ 		int (*ppe_init)(struct airoha_npu *npu);
+ 		int (*ppe_deinit)(struct airoha_npu *npu);
+@@ -312,10 +313,15 @@
+ 
  static inline bool airoha_npu_is_mt7916_rx_only(struct airoha_npu *npu)
  {
  	return npu && npu->mt7916_rx_only;
@@ -167,7 +218,12 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +	return npu && npu->mt7916_kite;
 +}
  #else
-@@ -368,5 +374,10 @@
+ static inline struct airoha_npu *airoha_npu_get(struct device *dev)
+ {
+ 	return NULL;
+ }
+@@ -371,8 +377,13 @@
+ 
  static inline bool airoha_npu_is_mt7916_rx_only(struct airoha_npu *npu)
  {
  	return false;
@@ -178,3 +234,5 @@ vendor DTs. Kite requires a matching DT and marker, because its 5600-entry
 +	return false;
 +}
  #endif
+ 
+ #endif /* AIROHA_OFFLOAD_H */
