@@ -205,3 +205,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Verification: 相关两个上游文件按序精确重放 14 个前置 hunk，新增四个 hunk 完整文本回读一致；27 个计数/引用模型用例。未执行 C/RV32 编译或硬件测试。
 - Risks/open: 仅修复节点生命周期；BAR/Timeout/Reset/RX 完整事务锁尚未解决，当前加锁失败与并发风险仍存在。零窗口回 Host 不等于 BA 状态恢复。不要将 r7 视作硬件可用证明。
 - Rollback: 整组 revert 本提交，恢复 r6/十补丁 manifest/Release 13，重建匹配固件 pair。
+
+### 2026-12-07 / S14b-2 / BA 事务锁（r8）
+- Base: `dda0fbcb170966b1b96c358afc7a5019aa29a86e`；固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。
+- Changes: 012 将 RX/Timeout/flush/BAR/Reset/ADDBA 统一为固定 mutex 5，保存恢复 MIE，锁失败 RX 回 Host、Mailbox 返回失败；内部 helper 禁止再次获取 BA 锁。统一索引，检查 band，已发布 RX 后拒绝 DBDC 模式变化；双核 fast path 回通用分类。移除持 BA 锁的节点诊断 printf。同步 r8、十二补丁 manifest、Release 15。98K 不变。
+- Verification: 五个文件精确重放 25 个相关前置 hunk、五个新 hunk，完整文本一致；检查旧 helper 调用消除及 RX/INIT 不再直接获取 BA 锁。未执行真实 C/RV32 编译或实机测试。
+- Risks/open: 全局锁串行化可能增加 Host fallback 和丢包，转发及多节点 flush 持锁、IRQ latency、跨核 cache/lock、初始化发布顺序及 Host 对失败 ACK 的处理待验证；仅针对固定 AN7581/MT7916 构建。未声称完整无竞争。
+- Rollback: 整组 revert，恢复 r7/十一补丁 manifest/Release 14，重建匹配 firmware pair。
