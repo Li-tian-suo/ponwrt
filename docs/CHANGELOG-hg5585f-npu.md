@@ -212,3 +212,10 @@ git worktree add --detach ../ponwrt-98k-baseline 1a0b77a3c8a91108cdbe866932f4475
 - Verification: 五个文件精确重放 25 个相关前置 hunk、五个新 hunk，完整文本一致；检查旧 helper 调用消除及 RX/INIT 不再直接获取 BA 锁。未执行真实 C/RV32 编译或实机测试。
 - Risks/open: 全局锁串行化可能增加 Host fallback 和丢包，转发及多节点 flush 持锁、IRQ latency、跨核 cache/lock、初始化发布顺序及 Host 对失败 ACK 的处理待验证；仅针对固定 AN7581/MT7916 构建。未声称完整无竞争。
 - Rollback: 整组 revert，恢复 r7/十一补丁 manifest/Release 14，重建匹配 firmware pair。
+
+### 2026-12-07 / S15a / Host DMA 超时隔离（r9）
+- Base: `5796dd75813c7fd565e9b77fd3406ca25c69e228`；固定上游 `8872070fc3859fe45b41af8acc72be2553ecce71`。
+- Changes: 013 为 AN7581/MT7916 同步 Host channel 3 增加 100000 次有界轮询、清除陈旧完成状态、超时锁存停用；未确认完成返回 -2，不发布描述符、不推进 Host index、不归还当前 source ID、不重试不确定传输；后续未启动的包可安全丢弃。检查整帧 Host queue 获取锁失败。保留通用/异步 DMA。同步 r9、十三补丁 manifest、Release 16；98K 不变。
+- Verification: 四个相关文件重放 15 个前置 hunk，3 个新 hunk 文本重放一致；35 个逻辑模型用例。未执行 C/RV32 编译或实机验证。
+- Risks/open: 假定 channel 3 唯一 core-3 消费者、启动时空闲、完成状态 W1C；需硬件验证。轮询预算非实测时间；超时后 Host RX 不能继续，隔离 ID 不自动回收，需完整复位（不是单独重启软件）。已发布分片前缀不能撤回。Host 初始化等待、完整生产者锁/IRQ 与 TDMA drain 尚待审查。
+- Rollback: 整组 revert 恢复 r8/十二补丁 manifest/Release 15，重建匹配 pair。

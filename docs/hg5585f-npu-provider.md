@@ -241,3 +241,7 @@ R5 uses a nine-patch manifest and separate cache. No cloud build or flash.
 ## Local firmware hardening revision r8 (S14b-2)
 
 012 uses fixed hardware mutex 5 for BA entry transactions, with saved interrupt state and explicitly locked helpers. RX contention falls back to the host; BAR, reset and window mailbox commands report failures. DBDC changes after RX publication are rejected. The two-core fast classifier uses the common path. Lock hold times, DMA interactions, initialization ordering, host ACK semantics and actual RV32 compilation remain validation gates. This does not establish hardware correctness.
+
+## Local firmware hardening revision r9 (S15a)
+
+013 bounds AN7581/MT7916 synchronous host channel-3 polling and permanently poisons the channel on an unconfirmed completion. The current source ID is retained, no destination ready bit or host index is published, and the uncertain transfer is never retried. A full hardware reset is required before reuse. Later unstarted packets are dropped normally. Generic and asynchronous DMA paths are unchanged. Completion semantics, poll budget, single-consumer assumption, DMA reset and firmware compilation remain unverified.
