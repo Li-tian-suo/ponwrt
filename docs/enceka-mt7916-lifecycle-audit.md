@@ -27,3 +27,7 @@ Patch 144 checks full/partial DMA reset and final DMA start for 98K. A fatal err
 ## Round 6 — reset handshakes and failed PPE expiry
 
 Patch 145 checks all three partial-reset MCU waits for 98K and uses the existing terminal DMA containment on timeout. Reset work without a recognized reset request no longer flushes intra-BSS state. Patch 998-15 marks unsuccessful intra-BSS expiry CLOSING and prevents residual hardware activity from refreshing closing-flow leases while retaining GC retries. No claim of successful hardware invalidation or automatic restart. Non-98K DMA recovery behavior and all firmware binaries remain unchanged. Exact mt76 context replay and PPE prior-patch context checks only; no full kernel patch application, build or runtime verification. WED request timeout recovery and multi-BSS hardware tuple ambiguity remain open.
+
+## Round 7 — WED completion uncertainty and idempotent PPE close
+
+Patch 146 checks terminal DMA failure and latches 98K WED request failure/timeout to prevent later retry using an untagged completion. Reinitialize both completion counts before a serialized 98K reset request. Does not repair FE reset or prove hardware quiescence; a reboot may be required. Patch 998-16 retains the original close timestamp on repeated flush and counts observation-path UDP expiry only on successful free. No changes to firmware or board data. Checked relevant mt76 patch contexts and PPE contexts, not full kernel application or runtime. E04 automatic recovery, NF invalidation, multi-BSS ambiguity and lock performance remain open.

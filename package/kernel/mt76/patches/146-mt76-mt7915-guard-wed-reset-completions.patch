@@ -1,0 +1,60 @@
+Subject: [PATCH] mt7915: reject uncertain 98K WED reset retries
+
+Clear stale completion counts before a new serialized 98K request. If
+that request fails, latch uncertainty rather than letting a late response
+satisfy the next request. Reject requests after terminal DMA failure.
+This does not recover the failed FE reset or guarantee hardware stop.
+
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -607,12 +607,21 @@
+ 	struct mt76_phy *mphy = &dev->mphy;
+ 	int ret;
+ 
+ 	ASSERT_RTNL();
+ 
+-	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state))
+-		return -EBUSY;
+-
++	if (READ_ONCE(dev->dma_recovery_failed) ||
++	    READ_ONCE(dev->wed_reset_uncertain))
++		return -ESHUTDOWN;
++
++	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state))
++		return -EBUSY;
++
++	if (mt7915_npu_is_98k(dev)) {
++		/* FE may have completed a previous, already finished reset. */
++		reinit_completion(&mdev->mmio.wed_reset);
++		reinit_completion(&mdev->mmio.wed_reset_complete);
++	}
+ 	mt7915_intra_flush(dev);
+ 	ret = mt7915_mcu_set_ser(dev, SER_RECOVER, SER_SET_RECOVER_L1,
+ 				 mphy->band_idx);
+ 	if (ret)
+@@ -623,9 +632,12 @@
+ 		dev_err(mdev->dev, "wed reset timeout\n");
+ 		ret = -ETIMEDOUT;
+ 	}
+ 	rtnl_lock();
+ out:
++	/* A late completion has no transaction ID; do not reuse it on 98K. */
++	if (ret && mt7915_npu_is_98k(dev))
++		WRITE_ONCE(dev->wed_reset_uncertain, true);
+ 	clear_bit(MT76_STATE_WED_RESET, &mphy->state);
+ 
+ 	return ret;
+ }
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -292,9 +292,10 @@
+ 	struct work_struct reset_work;
+ 	wait_queue_head_t reset_wait;
+ 	/* A failed 98K DMA recovery cannot safely be retried in place. */
+ 	bool dma_recovery_failed;
++	bool wed_reset_uncertain;
+ 
+ 	struct {
+ 		u32 state;
+ 		u32 wa_reset_count;
+ 		u32 wm_reset_count;
