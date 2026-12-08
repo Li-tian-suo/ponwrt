@@ -116,3 +116,11 @@
 原生统计不是纯观察：airoha_ppe_foe_flow_stats_update 会重置计数并保存原始目的队列/端口等元数据，再把 FOE PSE_PORT 改为 6、NBQ 改为 5/6，由 NPU 参与转发；CDM4 被排除。991 CPU-init 路径绕过 NPU PPE setup 和 stats reset，且非 WLAN RX 才调用 stats_update。结合本库既有 PSE 端口约束，直接开启统计可能改变转发路径，不能视作无副作用开关。
 
 NPU stats setup 通过 NPU_FUNC_PPE / PPE_FUNC_SET_WAIT_FLOW_STATS_SETUP mailbox 传入 host coherent DMA 地址，固件返回 npu_stats_addr 后 ioremap；计数表分配依赖 get_total_num_stats_entries。没有 98K/Clanker 对该命令及转发 ABI 的支持证据，禁止试发命令或猜地址。994 与 998-03/04 的已读差异未提供该统计 ABI 的替代实现，但尚未穷尽补丁链。建议稳定路径保持现状，独立研究无重定向的计数源；若无来源，统计能力明确标为 unavailable，避免影响 lastused 刷新。验收必须覆盖计数清零、回绕、流项复用、拆除、双向流及软件回退。V09 未关闭。仅文档，无驱动修改、编译或刷机。
+
+## 12. R02 第五批：空闲核心统计边界（2026-12-08）
+
+固定 exp b657157，读取 npu-aux/audit README、npu_audit.c、npu_audit_abi.h。Core 4 分批扫描 256 个 FOE、总计 32768 个，统计绑定状态/协议及私网 IPv4 源地址连接活动；没有逐流完整字节计数。Core 5 RX16 DPI 样本达到默认8包或识别成功即尝试清除 DPI 标记，事件还受 emitted 标志、环溢出及分片限制。Core 6 oaf_count 仅累加 event->pkt_len；类别/应用计数为样本，IPv4 Sankey edge 按源 IP 归类且 bytes_lo 饱和于 UINT32_MAX。不得作为真实客户端总流量。
+
+Core 4 sample_gdm_mib 每200ms读取四个 GDM 的32位寄存器值写入共享 ABI。master 已含 192-v7.2-net-airoha-fix-MIB-stats-collection-to-be-lossless.patch：Linux 对 OK packet/byte 使用高低32位组合，对32位错误等计数使用差值，取消每次读后清零；GDM3/4 多设备还涉及 MIB 选择和 port->stats_lock。NPU 直接读取固定地址不参与该锁，需核对具体寄存器语义、共享端口选择、高低位、回绕与 FE reset；不能把 NPU 单次32位读当64位端口总量。优先复用 Linux 已有 ndo_get_stats64 路径做端口监控，避免双端独立采样/改变 MIB 选择。仍需验证实际端口覆盖与 PON/WLAN 路径，不能累加经过多个端口的同一流量。
+
+结论：AMP/audit 可作独立诊断功能，不是 997 硬件 accounting 生产端；不为统计强制开启 RX16 全量复制或原生 NPU 重定向。后续检查 192/310-12 兼容、Linux 统计出口及有依据的原厂逐流计数机制。V09 未关闭。无驱动变更、构建或实机操作。
