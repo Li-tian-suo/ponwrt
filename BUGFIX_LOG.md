@@ -2,6 +2,24 @@
 
 更新：2026-12-08。此文件是接续工作的唯一入口；具体代码审计细节见 [docs/enceka-mt7916-lifecycle-audit.md](docs/enceka-mt7916-lifecycle-audit.md)，AN7583 固件来源见 [docs/fiberhome-an7583-npu.md](docs/fiberhome-an7583-npu.md)。
 
+## 0. 2026-12-08 上游参考路线调整（优先于旧接续计划）
+
+用户指定 Enceka/ponwrt 的 `exp/npu-idle-cores` 为新的首选参考。固定参考 HEAD `b65715754c1b58782f5d672073d17aadecd96d0b`（2026-12-08 05:56:40 UTC）；旧基线 4ca939ad 是其祖先（落后 14 个提交，非错误/无关架构）。当前本库代码仍基于旧基线，未同步新分支，不可将参考变更写成代码已合并。
+
+| 分支 | HEAD | 相对 exp | 策略 |
+|---|---|---|---|
+| exp/npu-idle-cores | b657157 | 基准 | 优先参考，新增功能需独立验证 |
+| feature/qdma-cma-pool | e6e35d1 | 落后 12，独有 0 | 已包含于 exp，不重复合并 |
+| wifi/offload-fixes | 4ca939a | 落后 14，独有 0 | 当前代码基线/回退参考 |
+| wifi/custom-instructions | ec0c170 | 独有 79，落后 35 | SQM/计量/安全修复逐项评估 |
+| wifi/wed-ppe | 8e61c99 | 独有 22，落后 35 | WED TX 替代路线；明确移除 MT7916 NPU RX，不整合 |
+| npu/rebuild | c7ffe05 | 独有 236，落后 43 | 重建固件、GPON 生命周期独立研究，不整体合并 |
+| pon/rebuild | c7ffe05 | 同 npu/rebuild | 同一 HEAD，无需重复评估 |
+
+优先新增任务 U01：比较并选择性引入 exp 的共享 DTSI、CMA QDMA 池（2fb1474/e6e35d1），特别检查 AN7583 静态保留内存兼容、现有 998-14 编号碰撞。U02：将 999-01 AMP、999-02 独占 RX16、999-03 DPI 和用户空间 auditor/ABI v3 作为一组评估；aux_cores_mask 默认 0x70、npu_audit_rx16 默认 true，即使用户空间服务默认 disabled，内核行为也已改变。先验证关闭路径与正常加速，不在稳定版默认打开实验特性。U03：核对 17 个本地/外来增量补丁与新基线交互，特别是 PPE SRAM 访问、CMA、reset、Mailbox；不因 exp 更新而丢弃既有修复。U04：custom-instructions 的 SQM/流量计量及独立安全修复可作为后续参考；流量审计采样不等价于全流量硬件 Flow Stats。重建分支依赖不同 ABI/固件及 CT WED 专用路径，不能覆盖 98K 或 AN7583 验证方案。
+
+当前仅完成分支谱系、提交清单、README 与关键补丁头部审查，尚未完整应用、编译或实测新分支。先完成 U01–U03 的兼容性评估再进入旧计划 V01–V04。保留用户约束及 PON/UBI/Full 工作流。此次不合并代码、不重置 master、不触发编译。
+
 ## 1. 当前交接状态
 
 - 分支：master；本日志之前的代码快照：`ede2a7a9cf06fabf7322d9265d880d5e0585fd35`。后续接续必须先读取实际 HEAD，不把此快照当作永远最新。
