@@ -121,12 +121,13 @@ jobs:
           import re
           from pathlib import Path
           p = Path('.config')
-          devices = {'fiberhome_hg5585f-ct', 'fiberhome_hg5585f-cu', 'znxt_zn515xg-d'}
+          devices = ('fiberhome_hg5585f-ct', 'fiberhome_hg5585f-cu', 'znxt_zn515xg-d')
           required = '''
           luci-app-ttyd ttyd luci-app-commands luci-app-openclash
           luci-app-adguardhome adguardhome luci-app-homeproxy sing-box
           luci-app-onu luci-i18n-onu-zh-cn luci-app-pon-status airoha-pond airoha-ponctl
           luci-app-airoha-npu luci-i18n-airoha-npu-zh-cn iw
+          kmod-mt7915e kmod-mt7916-firmware wpad-openssl airoha-en7581-mt7916-npu-firmware
           luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
           luci-app-p910nd p910nd kmod-usb-printer
@@ -147,7 +148,10 @@ jobs:
           e2fsprogs dosfstools exfat-fsck exfat-mkfs ntfs-3g f2fs-tools
           '''.split()
           settings = {'CONFIG_ALL_KMODS':'y', 'CONFIG_TARGET_ALL_PROFILES':'n',
-                      'CONFIG_TARGET_MULTI_PROFILE':'y', 'CONFIG_TARGET_PER_DEVICE_ROOTFS':'y'}
+                      'CONFIG_TARGET_MULTI_PROFILE':'y', 'CONFIG_TARGET_PER_DEVICE_ROOTFS':'y',
+                      'CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD':'y',
+                      'CONFIG_AIROHA_MT7916_PIPELINE_ORDER':'y',
+                      'CONFIG_AIROHA_MT7916_TDMA_ENQUEUE_LOCK':'y'}
           settings.update({'CONFIG_PACKAGE_'+x:'y' for x in required})
           for d in devices:
               settings['CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'+d] = 'y'
@@ -158,7 +162,8 @@ jobs:
                   key = m.group(1)
                   if key in settings:
                       continue
-                  if key.startswith('CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'):
+                  if key.startswith(('CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_',
+                                     'CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_')):
                       continue
                   # Allow Kconfig to select all available kmods as modules.
                   if key.startswith('CONFIG_PACKAGE_kmod-') and line.startswith('# '):
@@ -172,6 +177,12 @@ jobs:
           cp .config resolved-build.config
           for p in $(cat required-packages.txt); do
             grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; exit 1; }
+          done
+          for guard in AIROHA_MT7916_TDMA_LENGTH_GUARD AIROHA_MT7916_PIPELINE_ORDER AIROHA_MT7916_TDMA_ENQUEUE_LOCK; do
+            grep -Fxq "CONFIG_${guard}=y" .config || { echo "::error::98K firmware guard disabled: $guard"; exit 1; }
+          done
+          for p in fitblk fit-check-sign; do
+            grep -Eq "^CONFIG_PACKAGE_${p}=[ym]$" .config || { echo "::error::Missing FIT dependency: $p"; exit 1; }
           done
           grep -Fxq 'CONFIG_ALL_KMODS=y' .config
           grep -Fxq 'CONFIG_KERNEL_DEBUG_FS=y' .config
@@ -211,7 +222,7 @@ jobs:
               echo "::error::Missing manifest $d"; exit 1
             fi
             for manifest in "${manifests[@]}"; do
-              for p in $(cat required-packages.txt) fitblk fit-check-sign kmod-mt7915e kmod-mt7916-firmware wpad-openssl airoha-en7581-mt7916-npu-firmware; do
+              for p in $(cat required-packages.txt) fitblk fit-check-sign; do
                 awk -v p="$p" '$1 == p {found=1} END {exit !found}' "$manifest" || { echo "::error::Missing package $p in $manifest"; exit 1; }
               done
             done
