@@ -35,3 +35,7 @@ Patch 146 checks terminal DMA failure and latches 98K WED request failure/timeou
 ## Round 8 — NF slot quarantine
 
 Patch 998-17 introduces UNCERTAIN ownership on failed NF hardware writes or unreadable NF removal entries, disallows software NF and intra-BSS reuse, and fixes UDP candidate expiry accounting in GC. This does not stop hardware forwarding or prove the hardware has forgotten a failed entry; no automatic recovery is implemented and slots can remain unavailable until reinitialization. Applies to the common PPE path, including non-98K devices on failures only; normal success path unchanged. Context checked against 998-10/12/14, no full kernel application/build/runtime validation. Multi-BSS hardware ambiguity remains open.
+
+## Round 9 — VLAN admission and GC locking
+
+Patch 998-18 rejects hardware VLAN-tagged skb in direct intra-BSS parsing, since the current tuple/template does not carry the VLAN metadata. It changes only background intra GC lock granularity to one bucket, reschedules outside the lock, and tests stopping before each bucket and requeue. No flow pointer is used after dropping the lock. Synchronous policy flush remains unchanged. This reduces lock scope but is not a measured latency result or a hard bound on per-bucket cost. Existing same-tuple BSS collision fallback is deliberately retained: there is insufficient evidence that hardware can distinguish these keys. No firmware changes. Prior-patch context and format checks only; full application/build/runtime verification pending.
