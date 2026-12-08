@@ -124,3 +124,11 @@ NPU stats setup 通过 NPU_FUNC_PPE / PPE_FUNC_SET_WAIT_FLOW_STATS_SETUP mailbox
 Core 4 sample_gdm_mib 每200ms读取四个 GDM 的32位寄存器值写入共享 ABI。master 已含 192-v7.2-net-airoha-fix-MIB-stats-collection-to-be-lossless.patch：Linux 对 OK packet/byte 使用高低32位组合，对32位错误等计数使用差值，取消每次读后清零；GDM3/4 多设备还涉及 MIB 选择和 port->stats_lock。NPU 直接读取固定地址不参与该锁，需核对具体寄存器语义、共享端口选择、高低位、回绕与 FE reset；不能把 NPU 单次32位读当64位端口总量。优先复用 Linux 已有 ndo_get_stats64 路径做端口监控，避免双端独立采样/改变 MIB 选择。仍需验证实际端口覆盖与 PON/WLAN 路径，不能累加经过多个端口的同一流量。
 
 结论：AMP/audit 可作独立诊断功能，不是 997 硬件 accounting 生产端；不为统计强制开启 RX16 全量复制或原生 NPU 重定向。后续检查 192/310-12 兼容、Linux 统计出口及有依据的原厂逐流计数机制。V09 未关闭。无驱动变更、构建或实机操作。
+
+## 13. R03：NPU 多核利用率与 Profiler 设计（2026-12-08）
+
+固定 exp b657157，核对 npu_aux_stub.S、npu_aux.h、999-01、audit/npu_audit.c。Core0..3/7 保留 stock 入口，除 Linux mailbox 默认 core0 外，各自职责和实际忙闲未确认。Core4..6 固定任务分配；stub IDLE 以 mcycle 忙等 880000 cycles 再查命令，不是真正休眠；slot mcycle/heartbeat 在 stub 中更新，不能当 payload 实时利用率。Core4 无固定全表扫描间隔；Core5 每路最多32个描述符并同步解析；Core6 OAF 每轮16事件，但规则/告警遍历另有循环。优先量化后优化。
+
+P0 Profiler: stock 仅使用已有 REG_PC_DBG/BOOT_BASE 的只读观测，不启用 AMP、不改启动入口。PC 直方图、相邻样本变化、采样实际间隔和失败率只表述为观测指标，不称 busy%。辅助核心另设计版本化遥测：work/poll/wait/other 周期增量、处理任务数、队列高水位/溢出、锁等待和错误、心跳及 reset generation；单写者、序列一致性、32位回绕处理，未知计数标 unavailable。分阶段离线分析、空闲及最小触发流验证；不承诺未测性能。
+
+P1 优化 Core4 自适应扫描间隔；Core5 保留单一 RX16 所有者，必要时复制有界样本至独立队列交 Core4/6 解析，不跨核持有已回收 DMA buffer；Core6 分类/规则合并及任务预算，优先确保 drain/stop 与失败隔离。按队列延迟、丢样、单位工作周期、ARM CPU 和转发稳定性评估，不以满载为目标。不启用全量复制、不接管其他 stock core、不写寄存器试错。现阶段仍研究冻结，未实现驱动/固件或运行测试。
