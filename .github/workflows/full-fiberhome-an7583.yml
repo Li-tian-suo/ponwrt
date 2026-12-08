@@ -1,0 +1,159 @@
+name: Full HG5380A-HG5580A UBI
+run-name: Full HG5380A-HG5580A UBI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fiberhome-an7583-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Full FiberHome AN7583
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Free build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ponwrt-dl-an7583-fiberhome-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
+          restore-keys: |
+            ponwrt-dl-an7583-fiberhome-
+
+      - name: Install feeds
+        run: |
+          set -euo pipefail
+          sed -i 's|https://github.com/pbs05/openwrt-pon-drivers.git$|https://github.com/pbs05/openwrt-pon-drivers.git^47ad31349807099cf84c8ca9fb1a3f10120ef9ee|' feeds.conf.default
+          ./scripts/feeds update -a
+          bash board/fiberhome-an7583/prepare-feeds.sh
+          ./scripts/feeds install -a
+          ./scripts/feeds list -s > source-revisions.txt
+
+      - name: Load repository signing key
+        env:
+          PONWRT_APK_PRIVATE_KEY: ${{ secrets.PONWRT_APK_PRIVATE_KEY }}
+        run: |
+          if [ -n "$PONWRT_APK_PRIVATE_KEY" ]; then
+            umask 077
+            printf '%s\n' "$PONWRT_APK_PRIVATE_KEY" > private-key.pem
+            openssl ec -in private-key.pem -pubout -out public-key.pem
+          fi
+
+      - name: Configure shared FiberHome UBI image
+        run: |
+          set -euo pipefail
+          ./scripts/kconfig.pl + configs/an7583.config configs/release.config > .config
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path('.config')
+          settings = {
+              'CONFIG_TARGET_ALL_PROFILES': 'n',
+              'CONFIG_TARGET_MULTI_PROFILE': 'y',
+              'CONFIG_TARGET_PER_DEVICE_ROOTFS': 'y',
+              'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_fiberhome_hg5580a-ubi': 'y',
+              'CONFIG_PACKAGE_airoha-an7583-npu-firmware': 'n',
+          }
+          packages = 'fitblk fit-check-sign fiberhome-an7583-npu-firmware kmod-phy-motorcomm kmod-airoha-paged-bosa kmod-airoha-xpon airoha-pond airoha-ponctl luci-app-onu luci-i18n-onu-zh-cn luci-app-pon-status ubi-utils nand-utils kmod-nf-conntrack-bridge'.split()
+          settings.update({'CONFIG_PACKAGE_'+p:'y' for p in packages})
+          lines = []
+          for line in p.read_text().splitlines():
+              m = re.match(r'^(?:# )?(CONFIG_[^ =]+)(?:=| is not set)', line)
+              if m and (m.group(1) in settings or m.group(1).startswith(('CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_', 'CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7583_DEVICE_'))):
+                  continue
+              lines.append(line)
+          lines.extend(f'{k}={v}' if v != 'n' else f'# {k} is not set' for k,v in settings.items())
+          p.write_text('\n'.join(lines)+'\n')
+          Path('required-packages.txt').write_text('\n'.join(packages)+'\n')
+          # fitblk has a hidden Kconfig prompt in the upstream recipe.
+          # Expose it in this build workspace only, preserving its dependency.
+          p = Path('package/utils/fitblk/Makefile')
+          s = p.read_text()
+          s, n = re.subn(r'(?m)^  HIDDEN:=1\s*$', '', s, count=1)
+          if n != 1:
+              raise SystemExit('Unexpected fitblk recipe: review visibility before building')
+          p.write_text(s)
+          PY
+          make defconfig
+          cp .config resolved-build.config
+          grep -Fxq 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_fiberhome_hg5580a-ubi=y' .config
+          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_.*=y$' .config)" -eq 1
+          for p in $(cat required-packages.txt); do
+            grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not selected: $p"; exit 1; }
+          done
+
+      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build shared UBI firmware
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Verify and pack
+        run: |
+          set -euo pipefail
+          target=bin/targets/airoha/an7583
+          mkdir -p release
+          find "$target" -maxdepth 1 -type f -name '*fiberhome_hg5580a-ubi*' -exec cp -t release {} +
+          find release -type f -name '*sysupgrade.itb' -print -quit | grep -q .
+          find release -type f -name '*recovery.itb' -print -quit | grep -q .
+          manifest="$(find release -type f -name '*.manifest' -print -quit)"
+          test -n "$manifest"
+          for p in $(cat required-packages.txt); do
+            awk -v p="$p" '$1 == p {found=1} END {exit !found}' "$manifest" || { echo "::error::Missing in image: $p"; exit 1; }
+          done
+          if awk '$1=="airoha-an7583-npu-firmware" {found=1} END {exit !found}' "$manifest"; then
+            echo "::error::Unexpected vendor NPU package in FiberHome image"; exit 1
+          fi
+          cp resolved-build.config source-revisions.txt required-packages.txt release/
+          (cd release && sha256sum -- * > sha256sums)
+
+      - name: Upload HG5380A-HG5580A shared UBI
+        uses: actions/upload-artifact@v4
+        with:
+          name: HG5380A-HG5580A-UBI-Full
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fiberhome-an7583-build-diagnostics
+          path: |
+            build.log
+            resolved-build.config
+            source-revisions.txt
+            required-packages.txt
+          if-no-files-found: ignore
+          retention-days: 7

@@ -89,7 +89,8 @@ define Device/fiberhome_hg5580a-ubi
   DEVICE_VARIANT := (UBI)
   DEVICE_DTS := an7583-fiberhome-hg5580a-ubi
   SUPPORTED_DEVICES := fiberhome,hg5580a-ubi fiberhome,hg5380a-ubi
-  KERNEL_LOADADDR := 0x88000000
+  # Avoid the 0x87000000-0x8a000000 QDMA reserved-memory windows.
+  KERNEL_LOADADDR := 0x8a000000
   BLOCKSIZE := 128k
   PAGESIZE := 2048
   UBOOTENV_IN_UBI := 1
