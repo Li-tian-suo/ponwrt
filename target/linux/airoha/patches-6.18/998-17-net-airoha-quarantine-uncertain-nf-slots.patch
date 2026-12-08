@@ -1,0 +1,88 @@
+Subject: [PATCH] net: airoha: quarantine uncertain netfilter PPE slots
+
+Do not permit software ownership reuse after an unreadable NF slot or
+failed hardware programming. Preserve the quarantine until device
+reinitialization; this is not proof of hardware invalidation. Keep normal
+successful flows unchanged. Count UDP GC expiry only after successful free.
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -729,4 +729,5 @@
+ 	AIROHA_PPE_SLOT_OWNER_NONE,
+ 	AIROHA_PPE_SLOT_OWNER_NF,
+ 	AIROHA_PPE_SLOT_OWNER_INTRA,
++	AIROHA_PPE_SLOT_OWNER_UNCERTAIN,
+ };
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1034,9 +1034,16 @@
+ 	lockdep_assert_held(&ppe_lock);
+-	airoha_intra_evict(ppe, hash);
+-	/* Keep ownership for GC when invalidation has not completed. */
+-	if (slot->owner == AIROHA_PPE_SLOT_OWNER_INTRA)
+-		return -EBUSY;
+-
+-	err = airoha_ppe_foe_write_entry(ppe, entry, hash, rx_wlan);
+-	if (err)
+-		return err;
++	if (slot->owner == AIROHA_PPE_SLOT_OWNER_UNCERTAIN)
++		return -EIO;
++	airoha_intra_evict(ppe, hash);
++	/* Keep ownership for GC when invalidation has not completed. */
++	if (slot->owner == AIROHA_PPE_SLOT_OWNER_INTRA)
++		return -EBUSY;
++
++	err = airoha_ppe_foe_write_entry(ppe, entry, hash, rx_wlan);
++	if (err) {
++		/* A partial write may have reached the hardware. */
++		slot->owner = AIROHA_PPE_SLOT_OWNER_UNCERTAIN;
++		slot->generation++;
++		slot->intra = NULL;
++		return err;
++	}
+@@ -1068,9 +1075,16 @@
+-		hwe = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
+-		if (hwe && airoha_ppe_foe_compare_entry(e, hwe)) {
+-			e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
+-			e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
+-						  AIROHA_FOE_STATE_INVALID);
+-			airoha_ppe_foe_commit_entry(ppe, &e->data, e->hash, false);
+-		}
+-		ppe->slots[e->hash].owner = AIROHA_PPE_SLOT_OWNER_NONE;
+-		ppe->slots[e->hash].generation++;
++		struct airoha_ppe_slot *slot = &ppe->slots[e->hash];
++		int err = 0;
++
++		hwe = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
++		if (!hwe) {
++			err = -EIO;
++		} else if (airoha_ppe_foe_compare_entry(e, hwe)) {
++			e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
++			e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
++						  AIROHA_FOE_STATE_INVALID);
++			err = airoha_ppe_foe_write_entry(ppe, &e->data, e->hash, false);
++		}
++		/* The flow object may be freed, but an uncertain slot is not reusable. */
++		slot->owner = err ? AIROHA_PPE_SLOT_OWNER_UNCERTAIN :
++				    AIROHA_PPE_SLOT_OWNER_NONE;
++		slot->generation++;
+@@ -2079,2 +2093,3 @@
+ 	    slot->owner == AIROHA_PPE_SLOT_OWNER_NF ||
++	    slot->owner == AIROHA_PPE_SLOT_OWNER_UNCERTAIN ||
+ 	    (slot->owner == AIROHA_PPE_SLOT_OWNER_INTRA &&
+@@ -2178,7 +2193,10 @@
+ 			if (time_after_eq(jiffies, active + timeout * HZ)) {
+-				if (flow->key.protocol == IPPROTO_UDP &&
+-				    flow->tcp.state == AIROHA_INTRA_NEW)
+-					ppe->intra_udp_expired++;
+-				if (airoha_intra_free(ppe, flow))
+-					ppe->intra_gc_expired++;
++				bool udp_new = flow->key.protocol == IPPROTO_UDP &&
++					       flow->tcp.state == AIROHA_INTRA_NEW;
++
++				if (airoha_intra_free(ppe, flow)) {
++					if (udp_new)
++						ppe->intra_udp_expired++;
++					ppe->intra_gc_expired++;
++				}
+ 			}

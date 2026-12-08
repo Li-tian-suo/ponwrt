@@ -31,3 +31,7 @@ Patch 145 checks all three partial-reset MCU waits for 98K and uses the existing
 ## Round 7 — WED completion uncertainty and idempotent PPE close
 
 Patch 146 checks terminal DMA failure and latches 98K WED request failure/timeout to prevent later retry using an untagged completion. Reinitialize both completion counts before a serialized 98K reset request. Does not repair FE reset or prove hardware quiescence; a reboot may be required. Patch 998-16 retains the original close timestamp on repeated flush and counts observation-path UDP expiry only on successful free. No changes to firmware or board data. Checked relevant mt76 patch contexts and PPE contexts, not full kernel application or runtime. E04 automatic recovery, NF invalidation, multi-BSS ambiguity and lock performance remain open.
+
+## Round 8 — NF slot quarantine
+
+Patch 998-17 introduces UNCERTAIN ownership on failed NF hardware writes or unreadable NF removal entries, disallows software NF and intra-BSS reuse, and fixes UDP candidate expiry accounting in GC. This does not stop hardware forwarding or prove the hardware has forgotten a failed entry; no automatic recovery is implemented and slots can remain unavailable until reinitialization. Applies to the common PPE path, including non-98K devices on failures only; normal success path unchanged. Context checked against 998-10/12/14, no full kernel application/build/runtime validation. Multi-BSS hardware ambiguity remains open.
