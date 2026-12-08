@@ -205,8 +205,17 @@ jobs:
             mkdir -p "$dest"
             find "$target" -maxdepth 1 -type f -name "*$d*" -exec cp -t "$dest" {} +
             find "$dest" -maxdepth 1 -name '*sysupgrade.itb' -print -quit | grep -q . || { echo "::error::Missing image $d"; exit 1; }
-            find "$dest" -maxdepth 1 -name '*.manifest' -print -quit | grep -q . || { echo "::error::Missing manifest $d"; exit 1; }
-            (cd "$dest" && sha256sum -- * > sha256sums)
+            shopt -s nullglob
+            manifests=("$dest"/*.manifest)
+            if [ "${#manifests[@]}" -eq 0 ]; then
+              echo "::error::Missing manifest $d"; exit 1
+            fi
+            for manifest in "${manifests[@]}"; do
+              for p in $(cat required-packages.txt) fitblk fit-check-sign kmod-mt7915e kmod-mt7916-firmware wpad-openssl airoha-en7581-mt7916-npu-firmware; do
+                awk -v p="$p" '$1 == p {found=1} END {exit !found}' "$manifest" || { echo "::error::Missing package $p in $manifest"; exit 1; }
+              done
+            done
+            (cd "$dest" && rm -f sha256sums && sha256sum -- * > sha256sums)
             find "$dest" -maxdepth 1 -type f -printf '%f\t%s\n' >> release/metadata/image-sizes.tsv
           done
           for f in "$target"/profiles.json "$target"/config.buildinfo "$target"/feeds.buildinfo "$target"/version.buildinfo "$target"/sha256sums; do
