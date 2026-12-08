@@ -15,3 +15,7 @@ Patch 997 latches an uncertain mailbox completion for the MT7916 RX-only firmwar
 ## Round 3 — PPE slot ownership
 
 Patch 998-14 prevents NF takeover while an intra-BSS slot remains owned after failed eviction, and stops reporting failed learning writes as successful. The closing flow remains available to GC; L2 subflow allocations are discarded on failed commit. The existing hardware invalidation itself is unchanged. This does not guarantee immediate revocation of hardware forwarding when a write fails, nor solve failed NF removal. Checked the three contexts against 998-10 and reviewed later 998-11/12 changes. Full patch application and compilation remain untested. DMA reset error handling remains open: avoid unbalanced NAPI disable on retry and teardown.
+
+## Round 4 — RX BA and downward STA transitions
+
+Patch 143 checks mt76_rx_aggr_start allocation before MCU/NPU programming; attempts MCU BA stop even after failed NPU stop; logs NPU station-clear failure during downward state transitions and still calls mt76_sta_state. mac80211 v6.18.60 sta_info.c explicitly disallows failure of downward transitions. Existing initial WCID clear check is preserved. No claim of hardware cleanup on NPU timeout. Contexts reconstructed from pinned mt76 and four preceding patches. No build or runtime validation. DMA reset remains open.
