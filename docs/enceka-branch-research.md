@@ -108,3 +108,11 @@
 直接核对 master 的 991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch：airoha_ppe_use_cpu_init 对 AN7581 返回 true；airoha_ppe_get_num_stats_entries 在 Kconfig 关闭、AN7583 或 CPU-init 时返回 -EOPNOTSUPP。CPU-init 的 airoha_ppe_offload_setup 直接 hw_init、发布 hw_initialized 并返回，绕过后续 NPU setup 与 airoha_ppe_foe_flow_stats_reset。commit_entry 仅在非 RX WLAN 且 npu 存在时调用 stats_update；不能推断 WLAN 路径自动纳入计数。本库 AN7581/AN7583 config 均关闭 NET_AIROHA_FLOW_STATS；custom 固定 ec0c170f 的 AN7581 config 同样关闭该选项但开启 NF_FLOW_TABLE_CLIENT_STATS。故 997-01/02 无法直接修复原生统计初始化限制。
 
 不能仅删除 EOPNOTSUPP 或把 CPU-init 路径强制接回 NPU setup：需先确认 98K/Clanker 固件 ABI、真实计数生产端、DMA 所有权/大小及 reset 顺序；区分 CPU-init PPE 和 WLAN RX NPU，不能假设相同计数路径。未取得准备后内核 airoha_ppe.c 的完整 FLOW_CLS_STATS 回调，GitHub 默认分支代码搜索无结果且 files-6.18 对应目录 404；尚未证实不存在其他统计机制。后续应从固定 Linux 源码及完整补丁链复原回调，检查硬件统计增量与 teardown；没有真实数据时保持 unsupported，禁止寄存器试错或强开配置。V09 仍未关闭。仅研究文档，无驱动修改、编译或刷机。
+
+## 11. R02 第四批：原生统计 ABI 与转发副作用（2026-12-08）
+
+读取 gregkh/linux v6.18.60 的 drivers/net/ethernet/airoha/airoha_ppe.c（blob 8defd194568f259e4bf9eca8119e87ebeedd311b）及 airoha_npu.c。原生 FLOW_CLS_STATS -> airoha_ppe_flow_offload_stats -> airoha_ppe_foe_entry_get_stats：以 cookie 查表、更新 lastused；hash 有效时将 coherent foe_stats 高32位与 NPU MMIO stats 低32位拼合，再减去缓存累计值。getter 是 void，unsupported 时直接返回，调用方零初始化后仍可返回成功，故成功不代表字节有效；如有效计数变为零，还需防止无符号差值下溢。此为基础源码控制流，未完整重放所有补丁。
+
+原生统计不是纯观察：airoha_ppe_foe_flow_stats_update 会重置计数并保存原始目的队列/端口等元数据，再把 FOE PSE_PORT 改为 6、NBQ 改为 5/6，由 NPU 参与转发；CDM4 被排除。991 CPU-init 路径绕过 NPU PPE setup 和 stats reset，且非 WLAN RX 才调用 stats_update。结合本库既有 PSE 端口约束，直接开启统计可能改变转发路径，不能视作无副作用开关。
+
+NPU stats setup 通过 NPU_FUNC_PPE / PPE_FUNC_SET_WAIT_FLOW_STATS_SETUP mailbox 传入 host coherent DMA 地址，固件返回 npu_stats_addr 后 ioremap；计数表分配依赖 get_total_num_stats_entries。没有 98K/Clanker 对该命令及转发 ABI 的支持证据，禁止试发命令或猜地址。994 与 998-03/04 的已读差异未提供该统计 ABI 的替代实现，但尚未穷尽补丁链。建议稳定路径保持现状，独立研究无重定向的计数源；若无来源，统计能力明确标为 unavailable，避免影响 lastused 刷新。验收必须覆盖计数清零、回绕、流项复用、拆除、双向流及软件回退。V09 未关闭。仅文档，无驱动修改、编译或刷机。
