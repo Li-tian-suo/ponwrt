@@ -1,0 +1,47 @@
+Subject: [PATCH] net: airoha: expose read-only EN7581 core PC snapshots
+
+Reuse the bound device attribute group. Limit the new interface to
+EN7581 until the AN7583 register layout is verified. Samples are
+sequential observations, not a simultaneous snapshot or utilization.
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -740,8 +740,38 @@
+ static DEVICE_ATTR_RO(num_cores);
+ 
++static ssize_t core_pc_show(struct device *dev,
++			    struct device_attribute *attr, char *buf)
++{
++	struct airoha_npu *npu = dev_get_drvdata(dev);
++	ssize_t len = 0;
++	unsigned int hart;
++
++	if (!npu || !of_device_is_compatible(dev->of_node, "airoha,en7581-npu"))
++		return -EOPNOTSUPP;
++
++	for (hart = 0; hart < ARRAY_SIZE(npu->cores); hart++) {
++		unsigned int boot, pc;
++		int err;
++
++		err = regmap_read(npu->regmap, REG_CR_BOOT_BASE(hart), &boot);
++		if (err)
++			return err;
++		err = regmap_read(npu->regmap, REG_PC_DBG(hart), &pc);
++		if (err)
++			return err;
++		len += sysfs_emit_at(buf, len,
++				     "core=%u BOOT_BASE=0x%08x PC=0x%08x\n",
++				     hart, boot, pc);
++	}
++
++	return len;
++}
++static DEVICE_ATTR(core_pc, 0400, core_pc_show, NULL);
++
+ static struct attribute *airoha_npu_attrs[] = {
+ 	&dev_attr_fw_version.attr,
+ 	&dev_attr_num_cores.attr,
++	&dev_attr_core_pc.attr,
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(airoha_npu);
