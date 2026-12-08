@@ -1,0 +1,87 @@
+Subject: [PATCH] mt7915: quarantine unconfirmed NPU stops and gate AP/reset transitions
+
+Preserve the existing normal 98K path. Retire a published transport on a
+failed stop, including its queue reservation; do not re-enable intra-BSS
+before AP startup completes or flush for an already-owned WED reset.
+
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -745,10 +745,10 @@
+ 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+ 	int err;
+ 
+-	mt7915_intra_bss_active(hw, vif, true);
+-	mutex_lock(&dev->mt76.mutex);
+-
+-	mt7915_vif_check_caps(phy, vif);
++	mt7915_intra_bss_active(hw, vif, false);
++	mutex_lock(&dev->mt76.mutex);
++
++	mt7915_vif_check_caps(phy, vif);
+ 
+ 	err = mt7915_mcu_add_bss_info(phy, vif, true);
+ 	if (err)
+@@ -753,11 +753,13 @@
+ 	err = mt7915_mcu_add_bss_info(phy, vif, true);
+ 	if (err)
+ 		goto out;
+-	err = mt7915_mcu_add_sta(dev, vif, NULL, CONN_STATE_PORT_SECURE, false);
+-out:
+-	mutex_unlock(&dev->mt76.mutex);
+-
+-	return err;
++	err = mt7915_mcu_add_sta(dev, vif, NULL, CONN_STATE_PORT_SECURE, false);
++out:
++	mutex_unlock(&dev->mt76.mutex);
++	if (!err)
++		mt7915_intra_bss_active(hw, vif, true);
++
++	return err;
+ }
+ 
+ static void
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -495,10 +495,11 @@
+ 		if (ret && !err)
+ 			err = ret;
+ 	}
+-	priv->started = false;
+-	priv->direct = false;
+-	if (priv->published && !airoha_npu_is_mt7916_rx_only(priv->npu))
+-		priv->retired = true;
++	priv->started = false;
++	priv->direct = false;
++	/* A failed stop leaves descriptor ownership unknown, including on 98K. */
++	if (priv->published && (err || !airoha_npu_is_mt7916_rx_only(priv->npu)))
++		priv->retired = true;
+ 	return err;
+ }
+ 
+@@ -517,7 +518,8 @@
+ 	spin_lock_bh(&mt7915_intra_lock);
+ 	list_del_init(&priv->intra_node);
+ 	spin_unlock_bh(&mt7915_intra_lock);
+-	retain = priv->published && !airoha_npu_is_mt7916_rx_only(priv->npu);
++	/* Retain the queue reservation and buffers after an unconfirmed stop. */
++	retain = priv->published && priv->retired;
+ 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
+ 		struct mt7915_npu_queue *q = &priv->q[i];
+ 
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -609,10 +609,10 @@
+ 
+ 	ASSERT_RTNL();
+ 
+-	mt7915_intra_flush(dev);
+-	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state))
+-		return -EBUSY;
+-
++	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state))
++		return -EBUSY;
++
++	mt7915_intra_flush(dev);
+ 	ret = mt7915_mcu_set_ser(dev, SER_RECOVER, SER_SET_RECOVER_L1,
+ 				 mphy->band_idx);
+ 	if (ret)
