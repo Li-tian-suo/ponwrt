@@ -53,6 +53,14 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Fetch Enceka Airoha NPU LuCI
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/Enceka/luci-app-airoha-npu.git package/luci-app-airoha-npu
+          git -C package/luci-app-airoha-npu checkout --detach 6bfd3877bae156ce6376cedf307259eccd1693b2
+          git -C package/luci-app-airoha-npu rev-parse HEAD > airoha-npu-revision.txt
+          test -f package/luci-app-airoha-npu/Makefile
+
       - name: Load repository signing key
         env:
           PONWRT_APK_PRIVATE_KEY: ${{ secrets.PONWRT_APK_PRIVATE_KEY }}
@@ -107,6 +115,8 @@ jobs:
           required = '''
           luci-app-ttyd ttyd luci-app-commands luci-app-openclash
           luci-app-adguardhome adguardhome luci-app-homeproxy sing-box
+          luci-app-airoha-npu luci-i18n-airoha-npu-zh-cn iw
+          luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
           luci-proto-3g luci-proto-qmi luci-proto-mbim luci-proto-ncm
           uqmi umbim comgt
@@ -147,6 +157,8 @@ jobs:
             grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; exit 1; }
           done
           grep -Fxq 'CONFIG_ALL_KMODS=y' .config
+          grep -Fxq 'CONFIG_KERNEL_DEBUG_FS=y' .config
+          grep -Fxq 'CONFIG_BUSYBOX_CONFIG_DEVMEM=y' .config
           grep -Fxq 'CONFIG_BUSYBOX_CONFIG_CROND=y' .config
           grep -Fxq 'CONFIG_BUSYBOX_CONFIG_CRONTAB=y' .config
           for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
@@ -169,7 +181,7 @@ jobs:
           set -euo pipefail
           mkdir release
           cp .config release/build.config
-          cp selected-kmods.txt required-packages.txt release/
+          cp selected-kmods.txt required-packages.txt airoha-npu-revision.txt release/
           for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
             find bin/targets/airoha/an7581 -maxdepth 1 -name "*$d*sysupgrade.itb" -print -quit | grep -q . || { echo "::error::Missing image $d"; exit 1; }
           done
@@ -193,5 +205,6 @@ jobs:
             build.log
             selected-kmods.txt
             required-packages.txt
+            airoha-npu-revision.txt
           if-no-files-found: ignore
           retention-days: 7
