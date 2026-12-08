@@ -94,3 +94,11 @@
 - master 两个同名 952/953 路径均返回 404，仅证明该路径不存在；未证明没有等效修复。未取得准备后的 Linux 6.18.60 全源码，不能确认补丁适用性。
 
 下一步：核对实际 EIP93/TRNG 源码及其他补丁，再分析 custom 997 accounting 依赖。无驱动合并、编译或实机操作。
+
+## 9. R02 第二批：997 accounting 拆分（2026-12-08）
+
+固定 custom HEAD ec0c170ff6402a6f082303eac7b6aec97bcff2d8，读取 997-01..05 全部补丁内容，按新增接口及文件检查依赖。997-01 引入 flow_stats_scope、FLOW_CLS_STATS_AGGREGATE、硬件生命周期/回退及 GC 采样；997-02 新增 NF_FLOW_TABLE_CLIENT_STATS（依赖 NF_FLOW_TABLE/PROC_FS，选择 NF_FLOW_TABLE_PROCFS）与 nf_flow_table_clients.c；997-03 conntrack admission quota；997-04 SQM 学习与 QoS；997-05 /dev/nf_sqm，仅在 SQM 配置下编译。候选最小组为 01+02，不含 03..05，但尚未重放完整补丁链。02 本身已有硬件 slot 配额逻辑，不能宣称纯只读统计，需要核对默认值和行为。
+
+统计链：软件快路径调用 nf_flow_clients_account；硬件聚合由驱动通过 scope.account 回调上报，最终 atomic64_add 至源上传/目的下载；聚合请求遍历 flow_block callbacks 检查 aggregate_stats_supported，另有逐流强制 STATS/GC 路径。997-01/02 是统计消费者与生命周期层，不提供 AN7581 硬件计数器实现；不能证明 98K CPU-init 能返回真实字节。记录 MAC 与 IP 是父子统计视图，不可叠加作为总流量；输出包含 total_upload/download_bytes、速率、连接数、部分硬件连接等，不等于全路由流量或仅凭 hw_connections 证明字节准确。
+
+移植验收：固定内核版本、重放 01+02 与现有补丁，核对驱动 FLOW_CLS_STATS/AGGREGATE 生产端、字节单位/计数器宽度/回绕/清零、最终销毁采样与 SW/HW 切换防重计、netns 生命周期。若无真实硬件计数源则明确标为不支持，禁止用 DPI 样本、端口 MIB 或零值冒充。软件与硬件分别验证双向已知流量、短流、回退及多客户端；不把该组默认加入稳定镜像。下一步核对现有 PPE stats 回调及 CPU-init 计数限制，再决定是否独立移植。仅文档，无驱动、编译、实机操作。
