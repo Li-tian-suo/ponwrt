@@ -102,3 +102,9 @@
 统计链：软件快路径调用 nf_flow_clients_account；硬件聚合由驱动通过 scope.account 回调上报，最终 atomic64_add 至源上传/目的下载；聚合请求遍历 flow_block callbacks 检查 aggregate_stats_supported，另有逐流强制 STATS/GC 路径。997-01/02 是统计消费者与生命周期层，不提供 AN7581 硬件计数器实现；不能证明 98K CPU-init 能返回真实字节。记录 MAC 与 IP 是父子统计视图，不可叠加作为总流量；输出包含 total_upload/download_bytes、速率、连接数、部分硬件连接等，不等于全路由流量或仅凭 hw_connections 证明字节准确。
 
 移植验收：固定内核版本、重放 01+02 与现有补丁，核对驱动 FLOW_CLS_STATS/AGGREGATE 生产端、字节单位/计数器宽度/回绕/清零、最终销毁采样与 SW/HW 切换防重计、netns 生命周期。若无真实硬件计数源则明确标为不支持，禁止用 DPI 样本、端口 MIB 或零值冒充。软件与硬件分别验证双向已知流量、短流、回退及多客户端；不把该组默认加入稳定镜像。下一步核对现有 PPE stats 回调及 CPU-init 计数限制，再决定是否独立移植。仅文档，无驱动、编译、实机操作。
+
+## 10. R02 第三批：PPE 统计生产端限制（2026-12-08）
+
+直接核对 master 的 991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch：airoha_ppe_use_cpu_init 对 AN7581 返回 true；airoha_ppe_get_num_stats_entries 在 Kconfig 关闭、AN7583 或 CPU-init 时返回 -EOPNOTSUPP。CPU-init 的 airoha_ppe_offload_setup 直接 hw_init、发布 hw_initialized 并返回，绕过后续 NPU setup 与 airoha_ppe_foe_flow_stats_reset。commit_entry 仅在非 RX WLAN 且 npu 存在时调用 stats_update；不能推断 WLAN 路径自动纳入计数。本库 AN7581/AN7583 config 均关闭 NET_AIROHA_FLOW_STATS；custom 固定 ec0c170f 的 AN7581 config 同样关闭该选项但开启 NF_FLOW_TABLE_CLIENT_STATS。故 997-01/02 无法直接修复原生统计初始化限制。
+
+不能仅删除 EOPNOTSUPP 或把 CPU-init 路径强制接回 NPU setup：需先确认 98K/Clanker 固件 ABI、真实计数生产端、DMA 所有权/大小及 reset 顺序；区分 CPU-init PPE 和 WLAN RX NPU，不能假设相同计数路径。未取得准备后内核 airoha_ppe.c 的完整 FLOW_CLS_STATS 回调，GitHub 默认分支代码搜索无结果且 files-6.18 对应目录 404；尚未证实不存在其他统计机制。后续应从固定 Linux 源码及完整补丁链复原回调，检查硬件统计增量与 teardown；没有真实数据时保持 unsupported，禁止寄存器试错或强开配置。V09 仍未关闭。仅研究文档，无驱动修改、编译或刷机。
