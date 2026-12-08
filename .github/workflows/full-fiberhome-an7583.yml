@@ -51,7 +51,16 @@ jobs:
       - name: Install feeds
         run: |
           set -euo pipefail
-          sed -i 's|https://github.com/pbs05/openwrt-pon-drivers.git$|https://github.com/pbs05/openwrt-pon-drivers.git^47ad31349807099cf84c8ca9fb1a3f10120ef9ee|' feeds.conf.default
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('feeds.conf.default')
+          lines = p.read_text().splitlines()
+          matches = [i for i, line in enumerate(lines) if line.split()[:2] == ['src-git', 'pon_drivers']]
+          if len(matches) != 1:
+              raise SystemExit('Expected exactly one pon_drivers feed')
+          lines[matches[0]] = 'src-git pon_drivers https://github.com/pbs05/openwrt-pon-drivers.git^47ad31349807099cf84c8ca9fb1a3f10120ef9ee'
+          p.write_text('\n'.join(lines) + '\n')
+          PY
           ./scripts/feeds update -a
           bash board/fiberhome-an7583/prepare-feeds.sh
           ./scripts/feeds install -a
