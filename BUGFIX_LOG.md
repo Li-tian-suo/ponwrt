@@ -108,3 +108,7 @@ P0 是进入正式编译前应优先完成的源码/配置门槛；V05 是刷机
 来源 b65715754c1b58782f5d672073d17aadecd96d0b；共享 DTSI 依据 2fb1474/e6e35d1。HG5585F CT/CU 与 ZN515 统一引用 an7581-npu-mt7916-wlan.dtsi，原 NPU pkt/BA 保留地址、固件名称、属性以及静态 QDMA pool 保持原值，ZN515 的额外 FIT mem8192/mem16384 不变。未改变 H3C（不在当前目标列表）或 AN7583，未新增构建分支。核对旧 NPU 节点及保留内存文本与共享定义一致。尚未执行 dtc/完整编译。
 
 CMA 暂不合入运行路径：e6e35d1 的 qdma_hfwd_desc_store 在目标池分配、原池回退、最低池回退全部失败后仍到 enable_dma；airoha_qdma_setup_hfwd_queues 在 LMGR 初始化超时后释放可能仍被引用的 DMA 内存。须先建立故障隔离、完整回退与初始化/清理顺序证据，再移植并保留 AN7583 静态路径。999-01/02/03 与审计包未引入，需与本地 998-14..19、997 及 149 验证兼容，禁用默认实验行为。U01 尚未关闭，U02/U03 待完成；无构建或刷机。
+
+## 2026-12-08 — R01 跨分支研究（仅文档）
+
+用户暂停继续代码合并，先研究分支。研究报告：[docs/enceka-branch-research.md](docs/enceka-branch-research.md)。核对作者 ABI v1 实测、SQM RAM 验证及 rebuild GPON loopback 的限制。新增研究问题 R01-A DPI SRAM 共享锁超时仍继续访问；R01-B/C CMA 恢复失败后启 DMA 与 LMGR timeout 释放风险。custom 的客户端统计依赖 flowtable 生命周期接口，硬件字节来源待核实；952/953 独立安全修复列为优先研究。旧代码合并计划 U01–U03 暂停，下一轮执行研究报告 R02 项。代码基准 309c3d832fc6f77ee0312e18fd4afcc66d48dad7 不变，无驱动变更、编译或实机操作。
