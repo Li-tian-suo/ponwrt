@@ -39,3 +39,7 @@ Patch 998-17 introduces UNCERTAIN ownership on failed NF hardware writes or unre
 ## Round 9 — VLAN admission and GC locking
 
 Patch 998-18 rejects hardware VLAN-tagged skb in direct intra-BSS parsing, since the current tuple/template does not carry the VLAN metadata. It changes only background intra GC lock granularity to one bucket, reschedules outside the lock, and tests stopping before each bucket and requeue. No flow pointer is used after dropping the lock. Synchronous policy flush remains unchanged. This reduces lock scope but is not a measured latency result or a hard bound on per-bucket cost. Existing same-tuple BSS collision fallback is deliberately retained: there is insufficient evidence that hardware can distinguish these keys. No firmware changes. Prior-patch context and format checks only; full application/build/runtime verification pending.
+
+## Round 10 — 98K ring setup error propagation
+
+Patch 147 checks existing 98K host-adapter register reads and writes before declaring startup successful, reads base before descriptor modification, and resets the software consumer index when an empty ring is initialized. A setup failure retires the transport and preserves reservation through patch 142; no new register accesses, legacy startup unchanged. Replayed 77 applicable hunks in npu.c/dma.c in sequence, including patch 133; no context failures. New contexts checked against reconstructed npu.c. No full build, kernel patch replay or runtime verification. Fault containment is not proof of DMA quiescence; reboot may be required.

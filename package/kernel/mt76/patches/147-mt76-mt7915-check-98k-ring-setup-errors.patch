@@ -1,0 +1,107 @@
+Subject: [PATCH] mt7915: check 98K host adapter ring setup errors
+
+Check existing register accesses and initialize the software consumer
+index to zero when an empty ring is initialized. Read the existing base
+before touching descriptors. On an uncertain setup error, retire the
+shared transport so cleanup cannot release its reservation. No new
+register operations or changes to the legacy firmware path.
+
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -933,16 +933,28 @@
+ 
+ 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
+ 		struct mt7915_npu_queue *q = &priv->q[i];
+ 		bool is_98k = airoha_npu_is_mt7916_rx_only(priv->npu);
+-		u32 producer = 0;
+-
+-		if (!(priv->band_mask & BIT(i)))
+-			continue;
+-		if (!q->radio_desc)
+-			return -EINVAL;
+-		if (is_98k)
+-			regmap_read(priv->npu->regmap, q->regs + 8, &producer);
++		u32 producer = 0, base = 0;
++
++		if (!(priv->band_mask & BIT(i)))
++			continue;
++		if (!q->radio_desc) {
++			if (!is_98k)
++				return -EINVAL;
++			err = -EINVAL;
++			goto ring_error;
++		}
++		if (is_98k) {
++			err = regmap_read(priv->npu->regmap, q->regs + 8, &producer);
++			if (err)
++				goto ring_error;
++			err = regmap_read(priv->npu->regmap, q->regs, &base);
++			if (err)
++				goto ring_error;
++			if (!base)
++				producer = 0;
++		}
+ 		q->head = producer % MT7915_NPU_DESC_NUM;
+ 		mt7915_npu_drop_partial(q);
+ 		for (int j = 0; j < MT7915_NPU_DESC_NUM; j++) {
+ 			q->desc[j].ctrl = 0;
+@@ -949,20 +961,27 @@
+ 			q->desc[j].info = 0;
+ 			q->desc[j].vendor = 0;
+ 		}
+ 		if (is_98k) {
+-			u32 base = 0;
+-
+-			regmap_read(priv->npu->regmap, q->regs, &base);
+-			if (!base) {
+-				regmap_write(priv->npu->regmap, q->regs + 4, MT7915_NPU_DESC_NUM);
+-				regmap_write(priv->npu->regmap, q->regs + 8, 0);
+-				regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
+-				dma_wmb();
+-				regmap_write(priv->npu->regmap, q->regs, lower_32_bits(q->desc_dma));
+-			} else {
+-				regmap_write(priv->npu->regmap, q->regs + 0xc, q->head);
+-			}
++			if (!base) {
++				err = regmap_write(priv->npu->regmap, q->regs + 4,
++						   MT7915_NPU_DESC_NUM);
++				if (err)
++					goto ring_error;
++				err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
++				if (err)
++					goto ring_error;
++				err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
++				if (err)
++					goto ring_error;
++				dma_wmb();
++				err = regmap_write(priv->npu->regmap, q->regs,
++						   lower_32_bits(q->desc_dma));
++			} else {
++				err = regmap_write(priv->npu->regmap, q->regs + 0xc, q->head);
++			}
++			if (err)
++				goto ring_error;
+ 		} else {
+ 			regmap_write(priv->npu->regmap, q->regs + 4, MT7915_NPU_DESC_NUM);
+ 			regmap_write(priv->npu->regmap, q->regs + 8, 0);
+ 			regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
+@@ -1001,12 +1020,19 @@
+ 	priv->direct = true;
+ 	spin_lock_bh(&mt7915_intra_lock);
+ 	priv->intra_blocked = false;
+ 	priv->started = true;
+ 	spin_unlock_bh(&mt7915_intra_lock);
+ 	return 0;
++
++ring_error:
++	/* Shared rings may already be visible to firmware. Do not recycle them. */
++	priv->published = true;
++	priv->retired = true;
++	dev_err(dev->mt76.dev, "98K NPU ring setup failed: %d\n", err);
++	return err;
+ }
+ 
+ int mt7915_npu_ba(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+ 		  u8 tid, u16 ssn, u16 size)
+ {
+ 	u32 packed;
