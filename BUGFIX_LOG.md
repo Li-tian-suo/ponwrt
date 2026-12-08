@@ -112,3 +112,9 @@ CMA 暂不合入运行路径：e6e35d1 的 qdma_hfwd_desc_store 在目标池分�
 ## 2026-12-08 — R01 跨分支研究（仅文档）
 
 用户暂停继续代码合并，先研究分支。研究报告：[docs/enceka-branch-research.md](docs/enceka-branch-research.md)。核对作者 ABI v1 实测、SQM RAM 验证及 rebuild GPON loopback 的限制。新增研究问题 R01-A DPI SRAM 共享锁超时仍继续访问；R01-B/C CMA 恢复失败后启 DMA 与 LMGR timeout 释放风险。custom 的客户端统计依赖 flowtable 生命周期接口，硬件字节来源待核实；952/953 独立安全修复列为优先研究。旧代码合并计划 U01–U03 暂停，下一轮执行研究报告 R02 项。代码基准 309c3d832fc6f77ee0312e18fd4afcc66d48dad7 不变，无驱动变更、编译或实机操作。
+
+## 2026-12-09 — R04 SER/WED 生命周期复审（已定位，未修复）
+
+上游 czghzh 63e46786 已由 15A/15B 部分移植，本库 149、998-19、Fullcone 011/012 均已有记录，禁止重复引入。核对 990-01/02、998-19、144/146/149：SER-01 WED reset helper 为 void，超时仅日志；SER-02/04 busy 与 WDMA RX reset 返回值丢失；SER-03 reset_dma 仍进入 ring reset；SER-05 TX-free 等待耗尽仍继续；SER-08 early init 在整体 reset 超时后继续配置；SER-09 detach 在 WDMA/WED reset 未确认完成时释放 TX buffer/rings。SER-06 legacy/98K/Clanker 路径需隔离，SER-07 MCU reload 后 NPU start 成功但后续初始化失败的清理待查。静态证据不等于实机 DMA 仍活动。
+
+V03 扩展：检查共享 void reset_dma/start/stop/detach ops 与 mt76 调用链，不能只在 provider 内部 return（上层仍可重启/清理）；不得把 WED running=false 当作硬件已停，不得无条件释放 uncertain DMA。确认停止/复位成功后才允许 ring reuse；失败应贯穿上层恢复及 teardown，需评估设备隔离与资源保留，不擅自改通用 MediaTek ABI。busy 超时可作为强制复位的触发条件而非必然终止条件，但强制复位及最终静止状态必须独立确认。下一步固定 mt76 源 21c0868e、核查完整 ops/callers 和 detach 所有权；V01 全链尚未执行。仅文档变更，无固件编译、刷机或寄存器操作。
