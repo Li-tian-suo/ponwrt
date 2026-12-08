@@ -63,3 +63,7 @@ The three-device workflow now explicitly selects the shared MT7916 driver, radio
 ## czghzh integration — Fullcone NAT
 
 Source: czghzh/ponwrt@63e46786d4955c2bcdb039b0165aa6b5c673bd51 (SER/fullcone/PPE tuning commit). Imported the two fullcone patches unchanged with release 5; identical pinned nft-fullcone source and prior 010 compatibility patch. Replayed 1, 23, 12 hunks of 010/011/012 using exact contexts and nearest expected line for duplicate contexts. No compile or runtime validation. Do not replace Enceka's driver, PON feeds, board layout or image workflow. WED/SER changes require separate compatibility review.
+
+## czghzh integration — WED/SER recovery
+
+Source: czghzh/ponwrt@63e46786d4955c2bcdb039b0165aa6b5c673bd51. Imported the Airoha WED reset patch unchanged as 998-19 to avoid collision with the existing mailbox patch 997. Seven WED hunks replayed on the reconstructed 990-02/992/996 WED source. Adapted mt76 SER patch as 149: defer 98K restart until MCU firmware reload, stop WED before WFSYS reset and restore source routing values, retain earlier failure containment on NPU restart error. Restrict radio changes to 98K; keep original late RXWB_KEEP write rather than remove it globally. 24 prior applicable mac.c/dma.c hunks replayed and four new contexts matched. Not a full merge; no changes to feeds, DTS, WRED, third-party package repositories or SMP defaults. No compile, flash or runtime validation; hardware reset sequencing imported from czghzh, not independently tested.
