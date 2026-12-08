@@ -1,39 +1,21 @@
-name: Release PonWrt
-run-name: Release PonWrt ${{ inputs.tag }}
+name: Full
+run-name: Full AN7581
 
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag
-        required: true
-        type: string
-      prerelease:
-        description: Mark as prerelease
-        required: true
-        default: true
-        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: full-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Build ${{ matrix.target }}
+    name: Full AN7581
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-    environment: release
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - an7581
-          - an7583
-
     steps:
       - uses: actions/checkout@v6
 
@@ -62,9 +44,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: dl
-          key: ponwrt-dl-${{ matrix.target }}-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
+          key: ponwrt-dl-an7581-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
           restore-keys: |
-            ponwrt-dl-${{ matrix.target }}-
+            ponwrt-dl-an7581-
 
       - name: Install feeds
         run: |
@@ -81,68 +63,30 @@ jobs:
             openssl ec -in private-key.pem -pubout -out public-key.pem
           fi
 
-      - name: Configure ${{ matrix.target }}
+      - name: Configure an7581
         run: |
           ./scripts/kconfig.pl + \
-            "configs/${{ matrix.target }}.config" \
+            "configs/an7581.config" \
             configs/release.config > .config
           make defconfig
 
       - name: Download sources
         run: make download -j"$(nproc)"
 
-      - name: Build ${{ matrix.target }}
+      - name: Build an7581
         run: make -j"$(nproc)"
 
-      - name: Pack ${{ matrix.target }}
+      - name: Pack an7581
         run: |
           mkdir release
-          tar --zstd -cf "release/ponwrt-${{ matrix.target }}.tar.zst" \
-            -C bin/targets/airoha "${{ matrix.target }}"
+          tar --zstd -cf "release/ponwrt-an7581.tar.zst" \
+            -C bin/targets/airoha "an7581"
 
-      - name: Upload ${{ matrix.target }}
+      - name: Upload an7581
         uses: actions/upload-artifact@v4
         with:
-          name: ponwrt-${{ matrix.target }}
+          name: ponwrt-an7581-full
           path: release/*.tar.zst
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: Create release
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-
-    steps:
-      - name: Download firmware archives
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ponwrt-*
-          path: release
-          merge-multiple: true
-
-      - name: Create checksums
-        working-directory: release
-        run: sha256sum *.tar.zst > sha256sums
-
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          PRERELEASE: ${{ inputs.prerelease }}
-        run: |
-          args=(
-            "$RELEASE_TAG"
-            release/*.tar.zst
-            release/sha256sums
-            --repo "$GITHUB_REPOSITORY"
-            --target "$GITHUB_SHA"
-            --title "PonWrt $RELEASE_TAG"
-            --generate-notes
-          )
-          if [ "$PRERELEASE" = true ]; then
-            args+=(--prerelease)
-          fi
-          gh release create "${args[@]}"
