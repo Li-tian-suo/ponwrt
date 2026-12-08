@@ -1,0 +1,44 @@
+Subject: [PATCH] net: airoha: quarantine MT7916 mailbox after uncertain completion
+
+The coherent mailbox buffer is shared by successive commands. An error
+waiting for DONE does not prove that the firmware has stopped writing it.
+Latch the 98K transport fault under the existing core lock before allowing
+another caller to publish a request. Do not automatically retry or clear
+it on a WiFi-only reset. A completed firmware error is not a timeout.
+Other NPU firmware profiles retain their upstream behavior.
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -196,5 +196,11 @@
+ 	spin_lock_bh(&core->lock);
+ 
++	/* A late reply may still write to this shared DMA buffer. */
++	if (npu->mt7916_rx_only && npu->mailbox_faulted) {
++		spin_unlock_bh(&core->lock);
++		return -ESHUTDOWN;
++	}
++
+ 	memcpy(core->buf, data, len);
+ 	dma_wmb();
+ 
+@@ -210,6 +216,10 @@
+ 	ret = regmap_read_poll_timeout_atomic(npu->regmap,
+ 					      REG_CR_MBQ0_CTRL(3) + offset,
+ 					      val, (val & MBOX_MSG_DONE),
+ 					      100, AIROHA_NPU_MBOX_TIMEOUT_US);
++	/* Without a completed transaction, reusing the buffer is unsafe. */
++	if (ret && npu->mt7916_rx_only)
++		npu->mailbox_faulted = true;
++
+ 	if (!ret && FIELD_GET(MBOX_MSG_STATUS, val) != NPU_MBOX_SUCCESS)
+ 		ret = -EINVAL;
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -228,5 +228,7 @@
+ 	dma_addr_t hostadpt_buf_dma[AIROHA_NPU_HOSTADPT_NUM_RINGS];
+ 	bool mt7916_rx_only;
+ 	bool wlan_mem_initialized;
++	/* Protected by cores[0].lock; latched for the NPU lifetime. */
++	bool mailbox_faulted;
+ 
+ 	struct {

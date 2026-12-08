@@ -7,3 +7,7 @@ Patch 142: failed stop marks published transport retired (including 98K); existi
 Validation: reconstructed main.c, npu.c and mmio.c by applying the relevant existing patches with unique exact hunk contexts; checked each new replacement against that reconstruction. No compilation, fault injection, flash or runtime validation performed.
 
 Open: DMA reset return handling and balanced NAPI retry/cleanup, WED initial request failure/timeout recovery, mailbox late replies, PPE failed unbind and station transitions. Do not blindly re-enable offload following an ambiguous hardware timeout. Retired transport may require reboot; intentionally sacrifices recovery availability rather than reusing a potentially active queue. No firmware changes.
+
+## Round 2 — mailbox fail-closed
+
+Patch 997 latches an uncertain mailbox completion for the MT7916 RX-only firmware profile under cores[0].lock, prior to unlocking. A later request returns -ESHUTDOWN without touching the coherent buffer or ringing the doorbell. Completed firmware-status errors retain the upstream handling. No automatic clearing on Wi-Fi reset. This may disable additional NPU control operations until reboot; not a full firmware recovery mechanism. AN7583 and other non-98K profiles are unchanged. Existing hardware flow entries are not automatically flushed by this patch. DMA reset and PPE unbind recovery remain open. No build/runtime verification.
