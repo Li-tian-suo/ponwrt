@@ -1,0 +1,34 @@
+Subject: [PATCH] net: airoha: keep failed PPE expiry in closing state
+
+If unbinding fails while freeing an expired intra-BSS flow, mark it
+closing so the learn path cannot bind it again. GC keeps retrying closing
+flows without treating residual hardware activity as a new lease.
+Keep the existing timeout and normal live-flow activity tracking.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1830,5 +1830,8 @@
+-	if (!airoha_intra_unbind(ppe, flow))
+-		return false;
++	if (!airoha_intra_unbind(ppe, flow)) {
++		/* A failed expiry must not leave the flow eligible for binding. */
++		flow->tcp.state = AIROHA_INTRA_CLOSING;
++		return false;
++	}
+ 	hlist_del(&flow->node);
+ 	ppe->intra_count--;
+ 	if (flow->key.protocol == IPPROTO_UDP)
+@@ -2142,3 +2145,11 @@
+-			if (flow->tcp.state == AIROHA_INTRA_CLOSING)
+-				airoha_intra_unbind(ppe, flow);
++			if (flow->tcp.state == AIROHA_INTRA_CLOSING) {
++				/* Retry invalidation, but never refresh a closing flow. */
++				if (time_after_eq(jiffies, active + timeout * HZ)) {
++					if (airoha_intra_free(ppe, flow))
++						ppe->intra_gc_expired++;
++				} else {
++					airoha_intra_unbind(ppe, flow);
++				}
++				continue;
++			}
+ 			for (dir = 0; dir < 2; dir++) {

@@ -23,3 +23,7 @@ Patch 143 checks mt76_rx_aggr_start allocation before MCU/NPU programming; attem
 ## Round 5 — DMA recovery containment and TX BA state
 
 Patch 144 checks full/partial DMA reset and final DMA start for 98K. A fatal error latches a recovery fault, attempts NPU/WED stop, masks IRQs and balances NAPI for teardown without scheduling normal data processing, restarting TX worker or waking mac80211 queues. It does not claim DMA has drained or implement automatic recovery. Other NPU profiles preserve their existing recovery behavior. TX BA operational is marked only after MCU success. Context replay against pinned mt76; no build or runtime validation. MCU reset handshake timeouts and full recovery failure unrelated to DMA remain open.
+
+## Round 6 — reset handshakes and failed PPE expiry
+
+Patch 145 checks all three partial-reset MCU waits for 98K and uses the existing terminal DMA containment on timeout. Reset work without a recognized reset request no longer flushes intra-BSS state. Patch 998-15 marks unsuccessful intra-BSS expiry CLOSING and prevents residual hardware activity from refreshing closing-flow leases while retaining GC retries. No claim of successful hardware invalidation or automatic restart. Non-98K DMA recovery behavior and all firmware binaries remain unchanged. Exact mt76 context replay and PPE prior-patch context checks only; no full kernel patch application, build or runtime verification. WED request timeout recovery and multi-BSS hardware tuple ambiguity remain open.
