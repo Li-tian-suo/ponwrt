@@ -80,9 +80,15 @@ jobs:
           #!/bin/sh /etc/rc.common
           START=95
           USE_PROCD=1
+          service_triggers() {
+              procd_add_reload_interface_trigger lan
+          }
           start_service() {
+              local addr
+              . /lib/functions/network.sh
+              network_get_ipaddr addr lan || return 1
               procd_open_instance
-              procd_set_param command /usr/bin/homebox serve --host 127.0.0.1 --port 3300
+              procd_set_param command /usr/bin/homebox serve --host "$addr" --port 3300
               procd_set_param respawn
               procd_close_instance
           }
@@ -146,23 +152,31 @@ jobs:
           for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
             grep -Fxq "CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${d}=y" .config
           done
-          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y      - name: Download sources
+          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y$' .config)" -eq 3
+          grep '^CONFIG_PACKAGE_kmod-.*=[ym]$' .config > selected-kmods.txt
+          wc -l selected-kmods.txt
+
+      - name: Download sources
         run: make download -j"$(nproc)"
 
       - name: Build an7581
-        run: make -j"$(nproc)"
-
-      - name: Pack an7581
         run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Pack firmware and packages
+        run: |
+          set -euo pipefail
           mkdir release
-          cp .config selected-kmods.txt required-packages.txt release/
+          cp .config release/build.config
+          cp selected-kmods.txt required-packages.txt release/
           for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
             find bin/targets/airoha/an7581 -maxdepth 1 -name "*$d*sysupgrade.itb" -print -quit | grep -q . || { echo "::error::Missing image $d"; exit 1; }
           done
-          tar --zstd -cf "release/ponwrt-three-device-full.tar.zst" \
-            -C bin/targets/airoha "an7581" -C "$GITHUB_WORKSPACE/bin" packages
+          tar --zstd -cf release/ponwrt-three-device-full.tar.zst -C bin targets/airoha/an7581 packages
+          (cd release && sha256sum *.tar.zst > sha256sums)
 
-      - name: Upload an7581
+      - name: Upload firmware and modules
         uses: actions/upload-artifact@v4
         with:
           name: ponwrt-three-device-full
@@ -170,47 +184,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
- .config)" -eq 3
-          grep '^CONFIG_PACKAGE_kmod-.*=[ym]      - name: Download sources
-        run: make download -j"$(nproc)"
-
-      - name: Build an7581
-        run: make -j"$(nproc)"
-
-      - name: Pack an7581
-        run: |
-          mkdir release
-          tar --zstd -cf "release/ponwrt-an7581.tar.zst" \
-            -C bin/targets/airoha "an7581"
-
-      - name: Upload an7581
+      - name: Upload diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ponwrt-an7581-full
-          path: release/*.tar.zst
-          if-no-files-found: error
+          name: three-device-build-diagnostics
+          path: |
+            build.log
+            selected-kmods.txt
+            required-packages.txt
+          if-no-files-found: ignore
           retention-days: 7
-
- .config > selected-kmods.txt
-          wc -l selected-kmods.txt
-
-      - name: Download sources
-        run: make download -j"$(nproc)"
-
-      - name: Build an7581
-        run: make -j"$(nproc)"
-
-      - name: Pack an7581
-        run: |
-          mkdir release
-          tar --zstd -cf "release/ponwrt-an7581.tar.zst" \
-            -C bin/targets/airoha "an7581"
-
-      - name: Upload an7581
-        uses: actions/upload-artifact@v4
-        with:
-          name: ponwrt-an7581-full
-          path: release/*.tar.zst
-          if-no-files-found: error
-          retention-days: 7
-
