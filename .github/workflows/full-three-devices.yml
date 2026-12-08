@@ -125,6 +125,7 @@ jobs:
           required = '''
           luci-app-ttyd ttyd luci-app-commands luci-app-openclash
           luci-app-adguardhome adguardhome luci-app-homeproxy sing-box
+          luci-app-onu luci-i18n-onu-zh-cn luci-app-pon-status airoha-pond airoha-ponctl
           luci-app-airoha-npu luci-i18n-airoha-npu-zh-cn iw
           luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
