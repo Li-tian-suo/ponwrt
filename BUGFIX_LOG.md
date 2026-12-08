@@ -1,0 +1,86 @@
+# BUGFIX LOG / 修复与接续工作日志
+
+更新：2026-12-08。此文件是接续工作的唯一入口；具体代码审计细节见 [docs/enceka-mt7916-lifecycle-audit.md](docs/enceka-mt7916-lifecycle-audit.md)，AN7583 固件来源见 [docs/fiberhome-an7583-npu.md](docs/fiberhome-an7583-npu.md)。
+
+## 1. 当前交接状态
+
+- 分支：master；本日志之前的代码快照：`ede2a7a9cf06fabf7322d9265d880d5e0585fd35`。后续接续必须先读取实际 HEAD，不把此快照当作永远最新。
+- 14 轮自主修复 + 1 轮 czghzh 选择性集成（两个提交）；17 个新增增量补丁：mt76 142–149 共 8 个、Airoha 997 和 998-14 至 998-19 共 7 个、Fullcone 011/012 共 2 个。不包含 AN7583 板级补丁及原始 Enceka 补丁。
+- 当前状态：**已提交 / 局部静态验证；完整补丁链、实际 Kconfig、完整编译、实机均未验证**。此前上下文重放与格式检查不等同于 git apply --check 全树通过，也不代表 bug 已经彻底修复。
+- 当前阶段：冻结非必要改动；先完成 P0 编译前检查，再按用户授权统一编译。不要每修一项就启动一次云编译。
+- 原始基线：Enceka `4ca939adf2175e9995372644bf4c3e1523b8f462`；mt76 `21c0868e12ee8a40705c83cae12d189aafad6a18`。
+- PON：Naoki66/OpenWrt_ONU_CONFIG `3cb13560459f1d51136dac662baa1f399028b2b4`，合并提交 `ecc19c9d`。保留空 LOID 处理，不改为 czghzh PON feed。
+- AN7583 HG5380A/HG5580A 共用 UBI，原验证专用 NPU 固件来源 Li-tian-suo/ponwrt-hg5380a `a30d87806331d8a923ec291d0666c91770ded066`；移植 `0ee4b713`，独立构建 `4f13d7eb`，PON drivers pin `47ad31349807099cf84c8ca9fb1a3f10120ef9ee`。
+- czghzh 来源 `63e46786d4955c2bcdb039b0165aa6b5c673bd51`。只移植 SER/WED/Fullcone；未整体 merge，未合入 WRED 参数、SMP 调度、内存布局或第三方 APK 源。
+
+## 2. 历史记录（所有项均为已提交，未编译/实测）
+
+| 轮次 | 提交 | 补丁/范围 | 内容 | 静态证据与限制 |
+|---|---|---|---|---|
+| 01 | [92bd750](https://github.com/Li-tian-suo/ponwrt/commit/92bd7507917bb23114900af2cca0aa9ffa533c4e) | 142 | NPU stop 失败隔离、AP 启动状态、重复 WED reset | c5f62e1 修正重叠 hunk；保留队列策略仍需复核 |
+| 02 | [d8c62ae](https://github.com/Li-tian-suo/ponwrt/commit/d8c62ae38cd16a93ab78408873ae7b2eb0ccc8ff) | 997（Mailbox） | 98K Mailbox 超时后拒绝复用共享请求区 | 不保证硬件流表停止；重启恢复 |
+| 03 | [1978e3c](https://github.com/Li-tian-suo/ponwrt/commit/1978e3c2945f8dab4fce44060e253998454605dd) | 998-14 | PPE 解绑失败保留所有权；NF 写入失败传播 | 相关上下文检查 |
+| 04 | [49c05dd](https://github.com/Li-tian-suo/ponwrt/commit/49c05dd1b93e03a3ee63e9577a4709c696a7040b) | 143 | RX BA 分配、BA 停止、STA 下行状态清理 | 硬件 STA 残留未验证 |
+| 05 | [b62637a](https://github.com/Li-tian-suo/ponwrt/commit/b62637a4f734d7f8266a860dc22929a588ac3932) | 144 | 98K DMA 恢复失败隔离、TX BA 提交顺序 | NAPI/IRQ/TX worker 恢复与卸载需验证 |
+| 06 | [d060f57](https://github.com/Li-tian-suo/ponwrt/commit/d060f575494c0e9f7df807d6f68da4da5bbeeee5) | 145、998-15 | MCU reset 握手超时、无效 reset 请求、PPE GC closing | 12 处前置上下文及 5 个新 hunk 格式检查 |
+| 07 | [a602572](https://github.com/Li-tian-suo/ponwrt/commit/a6025724fd026438e43500c2daa81bfca0d4a625) | 146、998-16 | WED 迟到 completion 隔离、重复 close、UDP 统计 | 16 处前置上下文及 5 个新 hunk 格式检查 |
+| 08 | [2532717](https://github.com/Li-tian-suo/ponwrt/commit/25327174e99d0bccf2d9f123b0873c3c40923daf) | 998-17 | NF 异常槽位 UNCERTAIN、UDP GC 计数 | 5 个 hunk 格式检查；隔离不等于硬件停止转发 |
+| 09 | [c8e2cfd](https://github.com/Li-tian-suo/ponwrt/commit/c8e2cfdbefdb6d9e52ce4a9f06785bf1ed156548) | 998-18 | VLAN metadata 拒绝、GC 逐桶持锁 | 4 个 hunk 格式检查；性能未实测 |
+| 10 | [feeeddd](https://github.com/Li-tian-suo/ponwrt/commit/feeedddd1938641847a551e0ceecef1443aa6979) | 147 | 98K host adapter ring 初始化与 regmap 错误传播 | npu.c/dma.c 77 处前置上下文；3 个新 hunk 格式检查 |
+| 11 | [af3b671](https://github.com/Li-tian-suo/ponwrt/commit/af3b671b82508edc107cb20833247b3d54207d65) | 148 | NPU 早期清理、HIF2 引用及链表锁 | 72 处前置上下文；3 个新 hunk 格式检查 |
+| 12 | [c2c7154](https://github.com/Li-tian-suo/ponwrt/commit/c2c715408a42692b7f2f8fdfe9ba311535580a02) | AN7583 板级/CI | 固定 PON 驱动版本、BDBOB 完整型号及 0x780 长度检查 | 固定驱动两处 BDBOB 上下文重放 |
+| 13 | [2ed6e8c](https://github.com/Li-tian-suo/ponwrt/commit/2ed6e8cce9e09c977eb20f4516c466652119ab91) | UBI/CI | 检查实际 UBI 卷名、FIP 大小、Full manifest | 文件内容复核；未运行升级 |
+| 14 | [0cb1aab](https://github.com/Li-tian-suo/ponwrt/commit/0cb1aabc348a37db2ce466540e84d2d1bfdd23a3) | Full CI | MT7916 固件和驱动显式选择，3 项 guard 检查 | 配置文本核对；未实际 defconfig |
+| 15A | [4774412](https://github.com/Li-tian-suo/ponwrt/commit/47744124ba094041a8b1ae1044e21b6ee2c114cd) | Fullcone 011/012 | 移植 czghzh 端口范围与锁卡死修复 | 36/36 源码上下文重放；未编译 |
+| 15B | [ede2a7a](https://github.com/Li-tian-suo/ponwrt/commit/ede2a7a9cf06fabf7322d9265d880d5e0585fd35) | 149、998-19 | 适配 czghzh SER 与 WED/WDMA 恢复 | 24 个前置 mt76 hunk、7 个 WED hunk 重放；4 个适配 hunk 格式检查 |
+
+第一轮后续格式修正：[c5f62e1](https://github.com/Li-tian-suo/ponwrt/commit/c5f62e10b175e573b67d9d0889f49d5ace654a90)。历史记录不覆盖实际测试证据，后续失败应追加结果及对应修正提交。
+
+## 3. 未关闭事项与优先级
+
+| ID | 优先级 | 事项 | 关闭条件 |
+|---|---|---|---|
+| V01 | P0 | 完整 mt76、mac80211、Airoha kernel、Fullcone 补丁链 | 固定实际 kernel/mt76 源码版本，全链顺序应用成功，不依赖 fuzz；记录命令、失败位置和日志 |
+| V02 | P0 | Kconfig / feeds / 构建依赖 | AN7581 三机型及 AN7583 独立 profile 的实际 defconfig、选包及 guard 核验，检查重复/冲突/缺失包；核对 manifest 格式 |
+| V03 | P0 | 142/144/145/146/147/148/149 交互 | 复核 legacy published queue retain 条件，部分初始化失败、NAPI disable/enable 对称、IRQ/worker 停止与启动、SER MCU reload 后启动失败、重复 WED reset；仅修有确证的回归 |
+| V04 | P0 | PPE/Fullcone 补丁交互 | 完整源码检查 NF 所有权及 generation、L2 子流释放、GC 生命周期、NAT tuple 销毁与锁；确认新增 API、结构字段和宏存在 |
+| V05 | P0-刷机前 | UBI/FIT/U-Boot 兼容 | AN7583 当前 0x8a000000 尚未启动验证，旧 0x88000000 与当前 QDMA reserve 重叠；核对解压大小、U-Boot 地址、分区和恢复镜像；不盲目改地址 |
+| V06 | P1 | 无线与 98K NPU | 双频关联/DHCP、收发、正常重连、重启后正常；验证 PPE/QDMA/WED/NPU；禁止使用此前 INVALID 的手机结果作为证据 |
+| V07 | P1 | PON 与 AN7583 隔离 | 空 LOID 用户正常注册，保留合法非空 LOID 模式；两款 UBI 设备专用 NPU 未被 98K 替代；不写 factory/EEPROM/校准 |
+| V08 | P1 | PPE 残留与隔离 | 检查正常设备下线/隔离后流表释放，硬件停止转发需独立证据；异常槽位隔离非自动恢复 |
+| V09 | P2 | Flow Stats | 两目标目前关闭；AN7583 上游与 AN7581 patch 991 CPU-init 明确不支持现行统计初始化。独立实现并验证，不通过强开 Kconfig 或未经确认的 mailbox 命令假装实现 |
+| V10 | P2 | 多 BSS、GC 性能、WRED/SMP | 保留五元组冲突降级与上游参数；有实测和硬件匹配依据再调整 |
+| V11 | P2 | WED/PCIe/STA 深层异常恢复及 RX 分片 ABI | 自动恢复、辅助 HIF 独立卸载、硬件 STA 残留、分片元数据仍未确认；不要盲目修改 ABI |
+| V12 | P2 | czghzh 剩余差异 | 只在有明确功能收益时选择性移植；不覆盖主线、PON feed 和板级配置 |
+
+P0 是进入正式编译前应优先完成的源码/配置门槛；V05 是刷机前门槛，不要求为了获取镜像而先完成实机验证。P1 是正式稳定发布门槛。P2 不应阻塞首次完整编译。
+
+## 4. 下一次接续操作（按顺序）
+
+- [ ] 读取 master HEAD、本文件及详细审计文档，确认是否有外部新提交。
+- [ ] 完成 V01–V04，记录实际检查输出；发现确定问题才改代码。若工具缺少完整源码或执行环境，记录阻塞，不伪造通过。
+- [ ] 获取用户对统一编译的授权，确认运行目标及固定版本。只使用 Full 工作流：`.github/workflows/full-three-devices.yml` 与 `.github/workflows/full-fiberhome-an7583.yml`；旧 release.yml 暂保留，不作为本轮首选。
+- [ ] 编译通过后记录镜像、manifest、SHA256、构建日志、源版本；失败按实际首个错误定位修复。
+- [ ] 刷机前报备并核对 V05、已知可回退固件与恢复方式。禁止自动刷机。
+- [ ] 分设备执行 V06–V08；仅最小必要触发流。测试结束后才能认定修复有效。
+- [ ] 编译和实机通过后建立回退标签，归并自有补丁；核对归并前后最终源码一致。Enceka 原始补丁保留，czghzh 来源与署名保留。
+
+## 5. 日志追加规范
+
+每次工作结束追加一条，不删除历史失败：
+```
+日期 / 轮次：
+起始 HEAD：
+问题 ID / 现象 / 证据：
+修改文件 / 补丁 / 来源：
+提交 SHA：
+静态检查命令及结果：
+编译结果（未启动 / FAIL / PASS）：
+实机型号 / 固件 SHA256 / 结果（未测试 / FAIL / PASS / INVALID）：
+残留风险、回退点：
+下一步（只列尚未完成的事项）：
+```
+
+状态只使用：待检查、已定位、已提交、静态通过（注明范围）、编译通过、实测通过、失败、INVALID、延后。不能用静态通过替代编译通过或实测通过。
+
+约束：不写 EEPROM/factory，不改 BOSA 校准数据，不做 Wi-Fi 注入，不进行寄存器试错，不触发未获授权的编译/刷机。无背景任务运行承诺。已有补丁的保护措施可能降低故障恢复可用性；所有未验证的硬件路径保留明确风险说明。
