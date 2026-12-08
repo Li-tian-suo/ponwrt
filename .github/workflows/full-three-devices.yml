@@ -52,6 +52,14 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          {
+            printf 'ponwrt '; git rev-parse HEAD
+            for feed in feeds/*; do
+              if [ -d "$feed/.git" ] || [ -f "$feed/.git" ]; then
+                printf '%s ' "$feed"; git -C "$feed" rev-parse HEAD
+              fi
+            done
+          } > source-revisions.txt
 
       - name: Fetch Enceka Airoha NPU LuCI
         run: |
@@ -59,6 +67,8 @@ jobs:
           git clone --no-checkout https://github.com/Enceka/luci-app-airoha-npu.git package/luci-app-airoha-npu
           git -C package/luci-app-airoha-npu checkout --detach 6bfd3877bae156ce6376cedf307259eccd1693b2
           git -C package/luci-app-airoha-npu rev-parse HEAD > airoha-npu-revision.txt
+          printf 'luci-app-airoha-npu ' >> source-revisions.txt
+          cat airoha-npu-revision.txt >> source-revisions.txt
           test -f package/luci-app-airoha-npu/Makefile
 
       - name: Load repository signing key
@@ -118,6 +128,11 @@ jobs:
           luci-app-airoha-npu luci-i18n-airoha-npu-zh-cn iw
           luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
+          luci-app-p910nd p910nd kmod-usb-printer
+          rsync openssh-sftp-server openssh-sftp-client curl ca-bundle
+          luci-theme-argon luci-proto-ipv6 ip-full odhcp6c odhcpd-ipv6only
+          iputils-ping iputils-tracepath bind-dig mtr-nojson tcpdump
+          6in4 6rd ds-lite map 464xlat
           luci-proto-3g luci-proto-qmi luci-proto-mbim luci-proto-ncm
           uqmi umbim comgt
           kmod-usb-core kmod-usb3 kmod-usb-net
@@ -153,6 +168,7 @@ jobs:
           Path('required-packages.txt').write_text('\n'.join(required)+'\n')
           PY
           make defconfig
+          cp .config resolved-build.config
           for p in $(cat required-packages.txt); do
             grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; exit 1; }
           done
@@ -176,23 +192,85 @@ jobs:
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
 
-      - name: Pack firmware and packages
+      - name: Validate and organize firmware
         run: |
           set -euo pipefail
-          mkdir release
-          cp .config release/build.config
-          cp selected-kmods.txt required-packages.txt airoha-npu-revision.txt release/
+          mkdir -p release/metadata
+          cp .config release/metadata/build.config
+          cp selected-kmods.txt required-packages.txt airoha-npu-revision.txt source-revisions.txt release/metadata/
+          target=bin/targets/airoha/an7581
           for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
-            find bin/targets/airoha/an7581 -maxdepth 1 -name "*$d*sysupgrade.itb" -print -quit | grep -q . || { echo "::error::Missing image $d"; exit 1; }
+            dest="release/$d"
+            mkdir -p "$dest"
+            find "$target" -maxdepth 1 -type f -name "*$d*" -exec cp -t "$dest" {} +
+            find "$dest" -maxdepth 1 -name '*sysupgrade.itb' -print -quit | grep -q . || { echo "::error::Missing image $d"; exit 1; }
+            find "$dest" -maxdepth 1 -name '*.manifest' -print -quit | grep -q . || { echo "::error::Missing manifest $d"; exit 1; }
+            (cd "$dest" && sha256sum -- * > sha256sums)
+            find "$dest" -maxdepth 1 -type f -printf '%f\t%s\n' >> release/metadata/image-sizes.tsv
           done
-          tar --zstd -cf release/ponwrt-three-device-full.tar.zst -C bin targets/airoha/an7581 packages
-          (cd release && sha256sum *.tar.zst > sha256sums)
+          for f in "$target"/profiles.json "$target"/config.buildinfo "$target"/feeds.buildinfo "$target"/version.buildinfo "$target"/sha256sums; do
+            if [ -f "$f" ]; then cp "$f" release/metadata/; fi
+          done
 
-      - name: Upload firmware and modules
+      - name: Archive APK repository and kernel modules
+        run: |
+          set -euo pipefail
+          mkdir -p release/packages
+          tar --zstd -cf release/packages/ponwrt-apk-repository.tar.zst -C bin packages targets/airoha/an7581/packages
+          find bin/packages bin/targets/airoha/an7581/packages -type f -name 'kmod-*.apk' -print0 > kmod-files.list
+          test -s kmod-files.list
+          tar --zstd -cf release/packages/ponwrt-kmods.tar.zst --null -T kmod-files.list
+          (cd release/packages && sha256sum *.tar.zst > sha256sums)
+
+      - name: Upload HG5585F CT
         uses: actions/upload-artifact@v4
         with:
-          name: ponwrt-three-device-full
-          path: release/
+          name: HG5585F-CT-Full
+          path: release/fiberhome_hg5585f-ct/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload HG5585F CU
+        uses: actions/upload-artifact@v4
+        with:
+          name: HG5585F-CU-Full
+          path: release/fiberhome_hg5585f-cu/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload ZN515
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZN515XG-D-Full
+          path: release/znxt_zn515xg-d/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload APK repository
+        uses: actions/upload-artifact@v4
+        with:
+          name: AN7581-APK-repository
+          path: release/packages/ponwrt-apk-repository.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload kmods
+        uses: actions/upload-artifact@v4
+        with:
+          name: AN7581-kmods
+          path: release/packages/ponwrt-kmods.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: AN7581-build-metadata
+          path: |
+            release/metadata/
+            release/packages/sha256sums
           if-no-files-found: error
           retention-days: 7
 
@@ -203,8 +281,10 @@ jobs:
           name: three-device-build-diagnostics
           path: |
             build.log
+            resolved-build.config
             selected-kmods.txt
             required-packages.txt
             airoha-npu-revision.txt
+            source-revisions.txt
           if-no-files-found: ignore
           retention-days: 7
