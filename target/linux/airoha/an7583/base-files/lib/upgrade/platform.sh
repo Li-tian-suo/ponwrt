@@ -37,7 +37,9 @@ platform_check_image() {
 	local board=$(board_name)
 
 	case "$board" in
-	nokia,xg-040g-mf-ubi)
+	nokia,xg-040g-mf-ubi|\
+	fiberhome,hg5380a-ubi|\
+	fiberhome,hg5580a-ubi)
 		fit_check_image "$1"
 		return $?
 		;;
@@ -54,6 +56,11 @@ platform_do_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
+	fiberhome,hg5380a-ubi|\
+	fiberhome,hg5580a-ubi)
+		# FiberHome calibration is in the dedicated read-only bosacal partition.
+		airoha_require_ubi_layout ri && fit_do_upgrade "$1"
+		;;
 	nokia,xg-040g-mf-ubi)
 		airoha_require_ubi_layout bosa ri && fit_do_upgrade "$1"
 		;;

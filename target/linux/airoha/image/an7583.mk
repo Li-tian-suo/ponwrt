@@ -80,3 +80,31 @@ define Device/nokia_xg-040g-mf-ubi
   ARTIFACTS := bl31-uboot.fip preloader.bin
 endef
 TARGET_DEVICES += nokia_xg-040g-mf-ubi
+
+# HG5380A and HG5580A share the validated single-UBI image.
+define Device/fiberhome_hg5580a-ubi
+  $(call Device/FitImageLzma)
+  DEVICE_VENDOR := FiberHome
+  DEVICE_MODEL := HG5580A / HG5380A
+  DEVICE_VARIANT := (UBI)
+  DEVICE_DTS := an7583-fiberhome-hg5580a-ubi
+  SUPPORTED_DEVICES := fiberhome,hg5580a-ubi fiberhome,hg5380a-ubi
+  KERNEL_LOADADDR := 0x88000000
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  UBOOTENV_IN_UBI := 1
+  KERNEL_IN_UBI := 1
+  KERNEL := kernel-bin | gzip
+  KERNEL_INITRAMFS := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 128k
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+  IMAGES := sysupgrade.itb
+  IMAGE/sysupgrade.itb := append-kernel | \
+	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \
+	append-metadata
+  DEVICE_PACKAGES := kmod-phy-motorcomm kmod-airoha-paged-bosa kmod-airoha-xpon \
+	airoha-ponctl airoha-pond luci-app-onu fitblk ubi-utils nand-utils \
+	kmod-nf-conntrack-bridge kmod-usb3 $(AIROHA_USB_STORAGE_PACKAGES) \
+	-airoha-an7583-npu-firmware fiberhome-an7583-npu-firmware
+endef
+TARGET_DEVICES += fiberhome_hg5580a-ubi

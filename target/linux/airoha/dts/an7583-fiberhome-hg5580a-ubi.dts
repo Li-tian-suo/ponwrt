@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * Shared HG5580A/HG5380A UBI layout, matching the current UBI boot chain.
+ * Hardware and partition descriptions must not include the stock DTS.
+ */
+#include "an7583-fiberhome-hg5580a-common.dtsi"
+#include "an758x-fiberhome-hg5580a-ubi-parts.dtsi"
+
+/ {
+	model = "FiberHome HG5580A (UBI)";
+	compatible = "fiberhome,hg5580a-ubi", "fiberhome,hg5380a-ubi", "airoha,an7583";
+};
