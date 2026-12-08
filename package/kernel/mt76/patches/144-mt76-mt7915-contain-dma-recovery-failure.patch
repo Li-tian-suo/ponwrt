@@ -1,0 +1,267 @@
+Subject: [PATCH] mt7915: contain failed 98K DMA recovery and commit TX BA after MCU success
+
+Latch failed DMA recovery for 98K, balance NAPI for teardown and mask IRQs.
+Do not resume queues on a known failed reset. This is fault containment,
+not automatic hardware recovery. Other NPU profiles keep existing recovery.
+Mark TX BA operational only after the MCU accepts the agreement.
+
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1301,8 +1301,30 @@
+ 		mt7915_update_vif_beacon, mphy_ext->hw);
+ }
+ 
+-static int
+-mt7915_mac_restart(struct mt7915_dev *dev)
++/* Both recovery callers have stopped the TX worker and disabled NAPI. */
++static void mt7915_dma_recovery_fail(struct mt7915_dev *dev, int err)
++{
++	int i;
++
++	WRITE_ONCE(dev->dma_recovery_failed, true);
++	mt7915_npu_stop(dev);
++	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
++		mtk_wed_device_stop(&dev->mt76.mmio.wed);
++
++	/* Drain an already-running IRQ tasklet before masking the device. */
++	tasklet_disable(&dev->mt76.irq_tasklet);
++	mt7915_irq_disable(dev, ~0U);
++	tasklet_enable(&dev->mt76.irq_tasklet);
++
++	/* Balance disable counts for eventual driver teardown, not recovery. */
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_enable(&dev->mt76.napi[i]);
++	napi_enable(&dev->mt76.tx_napi);
++	dev_err(dev->mt76.dev, "98K DMA recovery failed: %d; reboot required\n", err);
++}
++
++static int
++mt7915_mac_restart(struct mt7915_dev *dev)
+ {
+ 	struct mt7915_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+@@ -1351,9 +1373,13 @@
+ 	mt76_connac2_tx_token_put(&dev->mt76);
+ 	idr_init(&dev->mt76.token);
+ 
+-	mt7915_dma_reset(dev, true);
+-
+-	mt76_for_each_q_rx(mdev, i) {
++	ret = mt7915_dma_reset(dev, true);
++	if (ret && mt7915_npu_is_98k(dev)) {
++		mt7915_dma_recovery_fail(dev, ret);
++		return ret;
++	}
++
++	mt76_for_each_q_rx(mdev, i) {
+ 		if (mdev->q_rx[i].ndesc) {
+ 			napi_enable(&dev->mt76.napi[i]);
+ 		}
+@@ -1461,10 +1487,15 @@
+ 	mt76_abort_scan(&dev->mt76);
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+-	for (i = 0; i < 10; i++) {
+-		if (!mt7915_mac_restart(dev))
+-			break;
+-	}
++	for (i = 0; i < 10; i++) {
++		if (!mt7915_mac_restart(dev))
++			break;
++		if (READ_ONCE(dev->dma_recovery_failed)) {
++			dev->recovery.hw_full_reset = false;
++			mutex_unlock(&dev->mt76.mutex);
++			return;
++		}
++	}
+ 
+ 	if (i == 10)
+ 		dev_err(dev->mt76.dev, "chip full reset failed\n");
+@@ -1498,11 +1529,13 @@
+ {
+ 	struct mt7915_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+-	struct mt7915_dev *dev;
+-	int i;
+-
+-	dev = container_of(work, struct mt7915_dev, reset_work);
+-	mt7915_intra_flush(dev);
++	struct mt7915_dev *dev;
++	int i, ret;
++
++	dev = container_of(work, struct mt7915_dev, reset_work);
++	if (READ_ONCE(dev->dma_recovery_failed))
++		return;
++	mt7915_intra_flush(dev);
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+ 
+@@ -1517,9 +1550,11 @@
+ 		else
+ 			dev->recovery.wm_reset_count++;
+ 
+-		mt7915_mac_full_reset(dev);
+-
+-		/* enable mcu irq */
++		mt7915_mac_full_reset(dev);
++		if (READ_ONCE(dev->dma_recovery_failed))
++			return;
++
++		/* enable mcu irq */
+ 		mt7915_irq_enable(dev, MT_INT_MCU_CMD);
+ 		mt7915_irq_disable(dev, 0);
+ 
+@@ -1562,9 +1597,11 @@
+ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
+ 
+ 	if (mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
+-		mt7915_dma_reset(dev, false);
+-
+-		mt76_connac2_tx_token_put(&dev->mt76);
++		ret = mt7915_dma_reset(dev, false);
++		if (ret && mt7915_npu_is_98k(dev))
++			goto dma_failed;
++
++		mt76_connac2_tx_token_put(&dev->mt76);
+ 		idr_init(&dev->mt76.token);
+ 
+ 		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+@@ -1575,9 +1612,11 @@
+ 	mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
+ 
+ 	/* enable DMA Tx/Rx and interrupt */
+-	mt7915_dma_start(dev, false, false);
+-
+-	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
++	ret = mt7915_dma_start(dev, false, false);
++	if (ret && mt7915_npu_is_98k(dev))
++		goto dma_failed;
++
++	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+ 	clear_bit(MT76_RESET, &dev->mphy.state);
+ 	if (phy2)
+ 		clear_bit(MT76_RESET, &phy2->mt76->state);
+@@ -1614,10 +1653,15 @@
+ 	if (phy2)
+ 		ieee80211_queue_delayed_work(ext_phy->hw,
+ 					     &phy2->mt76->mac_work,
+-					     MT7915_WATCHDOG_TIME);
+-}
+-
+-/* firmware coredump */
++					     MT7915_WATCHDOG_TIME);
++	return;
++
++dma_failed:
++	mt7915_dma_recovery_fail(dev, ret);
++	mutex_unlock(&dev->mt76.mutex);
++}
++
++/* firmware coredump */
+ void mt7915_mac_dump_work(struct work_struct *work)
+ {
+ 	const struct mt7915_mem_region *mem_region;
+@@ -1687,9 +1731,11 @@
+ 	queue_work(dev->mt76.wq, &dev->reset_work);
+ }
+ 
+-void mt7915_reset(struct mt7915_dev *dev)
+-{
+-	if (!dev->recovery.hw_init_done)
++void mt7915_reset(struct mt7915_dev *dev)
++{
++	if (READ_ONCE(dev->dma_recovery_failed))
++		return;
++	if (!dev->recovery.hw_init_done)
+ 		return;
+ 
+ 	if (dev->recovery.hw_full_reset)
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -289,8 +289,10 @@
+ 	struct work_struct init_work;
+ 	struct work_struct rc_work;
+ 	struct work_struct dump_work;
+-	struct work_struct reset_work;
+-	wait_queue_head_t reset_wait;
++	struct work_struct reset_work;
++	wait_queue_head_t reset_wait;
++	/* A failed 98K DMA recovery cannot safely be retried in place. */
++	bool dma_recovery_failed;
+ 
+ 	struct {
+ 		u32 state;
+@@ -716,9 +718,12 @@
+ void mt7915_dual_hif_set_irq_mask(struct mt7915_dev *dev, bool write_reg,
+ 				  u32 clear, u32 set);
+ 
+-static inline void mt7915_irq_enable(struct mt7915_dev *dev, u32 mask)
+-{
+-	if (dev->hif2)
++static inline void mt7915_irq_enable(struct mt7915_dev *dev, u32 mask)
++{
++	if (READ_ONCE(dev->dma_recovery_failed))
++		return;
++
++	if (dev->hif2)
+ 		mt7915_dual_hif_set_irq_mask(dev, false, 0, mask);
+ 	else
+ 		mt76_set_irq_mask(&dev->mt76, 0, 0, mask);
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -831,9 +831,12 @@
+ {
+ 	struct mt7915_dev *dev = from_tasklet(dev, t, mt76.irq_tasklet);
+ 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+-	u32 intr, intr1, mask;
+-
+-	if (mtk_wed_device_active(wed)) {
++	u32 intr, intr1, mask;
++
++	if (READ_ONCE(dev->dma_recovery_failed))
++		return;
++
++	if (mtk_wed_device_active(wed)) {
+ 		mtk_wed_device_irq_set_mask(wed, 0);
+ 		if (dev->hif2)
+ 			mt76_wr(dev, MT_INT1_MASK_CSR, 0);
+@@ -910,10 +913,12 @@
+ 	if (dev->hif2)
+ 		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
+ 
+-	if (!test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state))
+-		return IRQ_NONE;
+-
+-	tasklet_schedule(&dev->mt76.irq_tasklet);
++	if (!test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state))
++		return IRQ_NONE;
++	if (READ_ONCE(dev->dma_recovery_failed))
++		return IRQ_HANDLED;
++
++	tasklet_schedule(&dev->mt76.irq_tasklet);
+ 
+ 	return IRQ_HANDLED;
+ }
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -1064,11 +1064,15 @@
+ 			ret = mcu_ret;
+ 		break;
+ 	}
+-	case IEEE80211_AMPDU_TX_OPERATIONAL:
+-		mtxq->aggr = true;
+-		mtxq->send_bar = false;
+-		ret = mt7915_mcu_add_tx_ba(dev, params, true);
+-		break;
++	case IEEE80211_AMPDU_TX_OPERATIONAL:
++		ret = mt7915_mcu_add_tx_ba(dev, params, true);
++		if (ret) {
++			mtxq->aggr = false;
++			break;
++		}
++		mtxq->aggr = true;
++		mtxq->send_bar = false;
++		break;
+ 	case IEEE80211_AMPDU_TX_STOP_FLUSH:
+ 	case IEEE80211_AMPDU_TX_STOP_FLUSH_CONT:
+ 		mtxq->aggr = false;

@@ -19,3 +19,7 @@ Patch 998-14 prevents NF takeover while an intra-BSS slot remains owned after fa
 ## Round 4 — RX BA and downward STA transitions
 
 Patch 143 checks mt76_rx_aggr_start allocation before MCU/NPU programming; attempts MCU BA stop even after failed NPU stop; logs NPU station-clear failure during downward state transitions and still calls mt76_sta_state. mac80211 v6.18.60 sta_info.c explicitly disallows failure of downward transitions. Existing initial WCID clear check is preserved. No claim of hardware cleanup on NPU timeout. Contexts reconstructed from pinned mt76 and four preceding patches. No build or runtime validation. DMA reset remains open.
+
+## Round 5 — DMA recovery containment and TX BA state
+
+Patch 144 checks full/partial DMA reset and final DMA start for 98K. A fatal error latches a recovery fault, attempts NPU/WED stop, masks IRQs and balances NAPI for teardown without scheduling normal data processing, restarting TX worker or waking mac80211 queues. It does not claim DMA has drained or implement automatic recovery. Other NPU profiles preserve their existing recovery behavior. TX BA operational is marked only after MCU success. Context replay against pinned mt76; no build or runtime validation. MCU reset handshake timeouts and full recovery failure unrelated to DMA remain open.
