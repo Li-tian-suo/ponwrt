@@ -43,3 +43,7 @@ Patch 998-18 rejects hardware VLAN-tagged skb in direct intra-BSS parsing, since
 ## Round 10 — 98K ring setup error propagation
 
 Patch 147 checks existing 98K host-adapter register reads and writes before declaring startup successful, reads base before descriptor modification, and resets the software consumer index when an empty ring is initialized. A setup failure retires the transport and preserves reservation through patch 142; no new register accesses, legacy startup unchanged. Replayed 77 applicable hunks in npu.c/dma.c in sequence, including patch 133; no context failures. New contexts checked against reconstructed npu.c. No full build, kernel patch replay or runtime verification. Fault containment is not proof of DMA quiescence; reboot may be required.
+
+## Round 11 — probe failure and HIF lifetime
+
+Patch 148 avoids disabling an untouched queue's IRQ on early NPU probe failure (q->dev is assigned before IRQ setup), serializes HIF list deletion with existing hif_lock, and defers the primary driver's HIF2 reference release until after unregister/teardown. A device reference alone does not prevent independent secondary PCI driver unbind; that issue remains open. RX fragment metadata ABI is not established; no changes to its interpretation. Reconstructed applicable mt76 hunks and verified new contexts, no compilation or runtime validation.
