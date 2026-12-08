@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
-"""Read-only, bounded capture of an existing NPU debugfs status endpoint."""
+"""Read-only, bounded capture of an existing NPU sysfs or debugfs status endpoint."""
 import argparse
 import json
 import math
+from pathlib import Path
 import re
 import sys
 import time
 
 ROW = re.compile(r'^core=[0-7] BOOT_BASE=0x[0-9a-fA-F]{1,8} PC=0x[0-9a-fA-F]{1,8}$')
 DEFAULT = '/sys/kernel/debug/airoha_npu_aux/status'
+
+
+def discover(sysfs=Path('/sys/bus/platform/drivers/airoha-npu'), debugfs=Path(DEFAULT)):
+    candidates = sorted(p for p in sysfs.glob('*/core_pc') if p.is_file())
+    if len(candidates) > 1:
+        raise ValueError('multiple NPU devices: specify --status explicitly')
+    if candidates:
+        return candidates[0]
+    if debugfs.is_file():
+        return debugfs
+    raise FileNotFoundError('no NPU core_pc or AMP status endpoint; specify --status')
 
 
 def capture(path, count, interval, out):
@@ -31,12 +43,12 @@ def capture(path, count, interval, out):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--status', default=DEFAULT)
+    p.add_argument('--status', help='explicit sysfs/debugfs endpoint; otherwise discover')
     p.add_argument('--count', type=int, default=100)
     p.add_argument('--interval', type=float, default=.1)
     a = p.parse_args()
     try:
-        capture(a.status, a.count, a.interval, sys.stdout)
+        capture(a.status if a.status is not None else discover(), a.count, a.interval, sys.stdout)
     except (OSError, ValueError) as exc:
         print(f'capture failed: {exc}', file=sys.stderr)
         return 2
