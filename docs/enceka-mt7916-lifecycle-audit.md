@@ -11,3 +11,7 @@ Open: DMA reset return handling and balanced NAPI retry/cleanup, WED initial req
 ## Round 2 — mailbox fail-closed
 
 Patch 997 latches an uncertain mailbox completion for the MT7916 RX-only firmware profile under cores[0].lock, prior to unlocking. A later request returns -ESHUTDOWN without touching the coherent buffer or ringing the doorbell. Completed firmware-status errors retain the upstream handling. No automatic clearing on Wi-Fi reset. This may disable additional NPU control operations until reboot; not a full firmware recovery mechanism. AN7583 and other non-98K profiles are unchanged. Existing hardware flow entries are not automatically flushed by this patch. DMA reset and PPE unbind recovery remain open. No build/runtime verification.
+
+## Round 3 — PPE slot ownership
+
+Patch 998-14 prevents NF takeover while an intra-BSS slot remains owned after failed eviction, and stops reporting failed learning writes as successful. The closing flow remains available to GC; L2 subflow allocations are discarded on failed commit. The existing hardware invalidation itself is unchanged. This does not guarantee immediate revocation of hardware forwarding when a write fails, nor solve failed NF removal. Checked the three contexts against 998-10 and reviewed later 998-11/12 changes. Full patch application and compilation remain untested. DMA reset error handling remains open: avoid unbalanced NAPI disable on retry and teardown.

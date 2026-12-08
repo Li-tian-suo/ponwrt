@@ -1,0 +1,55 @@
+Subject: [PATCH] net: airoha: preserve intra-BSS slot ownership on failed eviction
+
+Do not hand a slot to netfilter while an old intra-BSS binding still owns
+it. Keep the closing flow and generation available for the existing GC
+retry. Propagate commit failure to the learning paths rather than report a
+successful binding, and undo the uncommitted L2 subflow allocation.
+This does not guarantee that a failed hardware invalidation has stopped
+forwarding, and does not change the normal successful write path.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1034,7 +1034,14 @@
+ 	lockdep_assert_held(&ppe_lock);
+ 	airoha_intra_evict(ppe, hash);
+-	err = airoha_ppe_foe_write_entry(ppe, entry, hash, rx_wlan);
+-	slot->owner = AIROHA_PPE_SLOT_OWNER_NF;
+-	slot->generation++;
+-	slot->intra = NULL;
+-	return err;
++	/* Keep ownership for GC when invalidation has not completed. */
++	if (slot->owner == AIROHA_PPE_SLOT_OWNER_INTRA)
++		return -EBUSY;
++
++	err = airoha_ppe_foe_write_entry(ppe, entry, hash, rx_wlan);
++	if (err)
++		return err;
++
++	slot->owner = AIROHA_PPE_SLOT_OWNER_NF;
++	slot->generation++;
++	slot->intra = NULL;
++	return 0;
+@@ -1191,8 +1198,12 @@
+ 	hwe.bridge.data = e->data.bridge.data;
+ commit:
+-	airoha_ppe_foe_commit_entry(ppe, &hwe, hash, rx_wlan);
++	if (airoha_ppe_foe_commit_entry(ppe, &hwe, hash, rx_wlan)) {
++		hlist_del_init(&f->l2_subflow_node);
++		kfree(f);
++		return -EIO;
++	}
+ 	f->slot_gen = ppe->slots[hash].generation;
+ 	f->data = hwe;
+ 
+ 	return 0;
+ }
+@@ -1258,7 +1269,8 @@
+-		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan);
++		if (airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan))
++			goto unlock;
+ 		commit_done = true;
+ 		e->hash = hash;
+ 		e->slot_gen = ppe->slots[hash].generation;
+ 	}
+ 
+ 	if (commit_done)
