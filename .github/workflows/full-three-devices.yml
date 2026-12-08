@@ -1,0 +1,216 @@
+name: Full HG5585F CT-CU and ZN515
+run-name: Full HG5585F CT-CU and ZN515
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: three-device-full-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Full three devices
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Free build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ponwrt-dl-an7581-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
+          restore-keys: |
+            ponwrt-dl-an7581-
+
+      - name: Install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load repository signing key
+        env:
+          PONWRT_APK_PRIVATE_KEY: ${{ secrets.PONWRT_APK_PRIVATE_KEY }}
+        run: |
+          if [ -n "$PONWRT_APK_PRIVATE_KEY" ]; then
+            umask 077
+            printf '%s\n' "$PONWRT_APK_PRIVATE_KEY" > private-key.pem
+            openssl ec -in private-key.pem -pubout -out public-key.pem
+          fi
+
+      - name: Prepare HomeBox v0.2.0
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/homebox-linux-arm64-musl.tar.gz"
+          curl --fail --location --retry 3 -o "$archive" https://github.com/XGHeaven/homebox/releases/download/v0.2.0/homebox-linux-arm64-musl.tar.gz
+          echo "a8682498ae848489dcc4a5483f4e3a657cf4cf0a25af49a38f6751283b1046e8  $archive" | sha256sum -c -
+          mkdir -p files/usr/bin files/etc/init.d
+          tar -xOzf "$archive" homebox-linux-arm64-musl > files/usr/bin/homebox
+          chmod 0755 files/usr/bin/homebox
+          readelf -h files/usr/bin/homebox | grep AArch64
+          if readelf -l files/usr/bin/homebox | grep -q 'Requesting program interpreter'; then
+            echo "HomeBox must be statically linked"; exit 1
+          fi
+          cat > files/etc/init.d/homebox <<'EOF'
+          #!/bin/sh /etc/rc.common
+          START=95
+          USE_PROCD=1
+          start_service() {
+              procd_open_instance
+              procd_set_param command /usr/bin/homebox serve --host 127.0.0.1 --port 3300
+              procd_set_param respawn
+              procd_close_instance
+          }
+          EOF
+          chmod 0755 files/etc/init.d/homebox
+
+      - name: Configure three-device full build
+        run: |
+          set -euo pipefail
+          ./scripts/kconfig.pl + configs/an7581.config configs/release.config > .config
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path('.config')
+          devices = {'fiberhome_hg5585f-ct', 'fiberhome_hg5585f-cu', 'znxt_zn515xg-d'}
+          required = '''
+          luci-app-ttyd ttyd luci-app-commands luci-app-openclash
+          luci-app-adguardhome adguardhome luci-app-homeproxy sing-box
+          luci-app-diskman block-mount usbutils usb-modeswitch
+          luci-proto-3g luci-proto-qmi luci-proto-mbim luci-proto-ncm
+          uqmi umbim comgt
+          kmod-usb-core kmod-usb3 kmod-usb-net
+          kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-net-cdc-ncm
+          kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan kmod-usb-net-ipheth
+          kmod-usb-net-asix kmod-usb-net-asix-ax88179 kmod-usb-net-rtl8152
+          kmod-usb-serial kmod-usb-serial-option kmod-usb-wdm
+          kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras
+          kmod-fs-ext4 kmod-fs-exfat kmod-fs-ntfs3 kmod-fs-vfat
+          kmod-fs-f2fs kmod-fs-btrfs kmod-fs-xfs
+          e2fsprogs dosfstools exfat-fsck exfat-mkfs ntfs-3g f2fs-tools
+          '''.split()
+          settings = {'CONFIG_ALL_KMODS':'y', 'CONFIG_TARGET_ALL_PROFILES':'n',
+                      'CONFIG_TARGET_MULTI_PROFILE':'y', 'CONFIG_TARGET_PER_DEVICE_ROOTFS':'y'}
+          settings.update({'CONFIG_PACKAGE_'+x:'y' for x in required})
+          for d in devices:
+              settings['CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'+d] = 'y'
+          lines = []
+          for line in p.read_text().splitlines():
+              m = re.match(r'^(?:# )?(CONFIG_[^ =]+)(?:=| is not set)', line)
+              if m:
+                  key = m.group(1)
+                  if key in settings:
+                      continue
+                  if key.startswith('CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'):
+                      continue
+                  # Allow Kconfig to select all available kmods as modules.
+                  if key.startswith('CONFIG_PACKAGE_kmod-') and line.startswith('# '):
+                      continue
+              lines.append(line)
+          lines.extend(f'{k}={v}' if v != 'n' else f'# {k} is not set' for k,v in settings.items())
+          p.write_text('\n'.join(lines)+'\n')
+          Path('required-packages.txt').write_text('\n'.join(required)+'\n')
+          PY
+          make defconfig
+          for p in $(cat required-packages.txt); do
+            grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; exit 1; }
+          done
+          grep -Fxq 'CONFIG_ALL_KMODS=y' .config
+          grep -Fxq 'CONFIG_BUSYBOX_CONFIG_CROND=y' .config
+          grep -Fxq 'CONFIG_BUSYBOX_CONFIG_CRONTAB=y' .config
+          for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
+            grep -Fxq "CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${d}=y" .config
+          done
+          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build an7581
+        run: make -j"$(nproc)"
+
+      - name: Pack an7581
+        run: |
+          mkdir release
+          cp .config selected-kmods.txt required-packages.txt release/
+          for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
+            find bin/targets/airoha/an7581 -maxdepth 1 -name "*$d*sysupgrade.itb" -print -quit | grep -q . || { echo "::error::Missing image $d"; exit 1; }
+          done
+          tar --zstd -cf "release/ponwrt-three-device-full.tar.zst" \
+            -C bin/targets/airoha "an7581" -C "$GITHUB_WORKSPACE/bin" packages
+
+      - name: Upload an7581
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-three-device-full
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+ .config)" -eq 3
+          grep '^CONFIG_PACKAGE_kmod-.*=[ym]      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build an7581
+        run: make -j"$(nproc)"
+
+      - name: Pack an7581
+        run: |
+          mkdir release
+          tar --zstd -cf "release/ponwrt-an7581.tar.zst" \
+            -C bin/targets/airoha "an7581"
+
+      - name: Upload an7581
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-an7581-full
+          path: release/*.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+
+ .config > selected-kmods.txt
+          wc -l selected-kmods.txt
+
+      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build an7581
+        run: make -j"$(nproc)"
+
+      - name: Pack an7581
+        run: |
+          mkdir release
+          tar --zstd -cf "release/ponwrt-an7581.tar.zst" \
+            -C bin/targets/airoha "an7581"
+
+      - name: Upload an7581
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-an7581-full
+          path: release/*.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+
