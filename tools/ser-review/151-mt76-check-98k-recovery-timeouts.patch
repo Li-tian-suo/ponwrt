@@ -1,0 +1,95 @@
+Subject: [PATCH CANDIDATE] mt76: propagate 98K recovery handshake timeouts
+
+Preserve the existing void WED reset helper for other callers. Add a
+checked helper and stop 98K recovery on FE completion or HIF idle
+timeout. The HIF guard is limited to reset, not initial probe.
+This is software containment only: earlier queue cleanup and DMA
+quiescence, FE provider call sites, teardown, and build remain open.
+Not an active build patch.
+
+--- a/mt76.h
++++ b/mt76.h
+@@ -1257,7 +1257,8 @@
+ void mt76_wed_release_rx_buf(struct mtk_wed_device *wed);
+ void mt76_wed_offload_disable(struct mtk_wed_device *wed);
+ void mt76_wed_reset_complete(struct mtk_wed_device *wed);
+-void mt76_wed_dma_reset(struct mt76_dev *dev);
++int mt76_wed_dma_reset_checked(struct mt76_dev *dev);
++void mt76_wed_dma_reset(struct mt76_dev *dev);
+ int mt76_wed_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			  struct net_device *netdev, enum tc_setup_type type,
+ 			  void *type_data);
+--- a/wed.c
++++ b/wed.c
+@@ -209,17 +209,27 @@
+ }
+ EXPORT_SYMBOL_GPL(mt76_wed_net_setup_tc);
+ 
+-void mt76_wed_dma_reset(struct mt76_dev *dev)
+-{
+-	struct mt76_mmio *mmio = &dev->mmio;
+-
+-	if (!test_bit(MT76_STATE_WED_RESET, &dev->phy.state))
+-		return;
+-
+-	complete(&mmio->wed_reset);
+-
+-	if (!wait_for_completion_timeout(&mmio->wed_reset_complete, 3 * HZ))
+-		dev_err(dev->dev, "wed reset complete timeout\n");
+-}
+-EXPORT_SYMBOL_GPL(mt76_wed_dma_reset);
++int mt76_wed_dma_reset_checked(struct mt76_dev *dev)
++{
++	struct mt76_mmio *mmio = &dev->mmio;
++
++	if (!test_bit(MT76_STATE_WED_RESET, &dev->phy.state))
++		return 0;
++
++	complete(&mmio->wed_reset);
++
++	if (!wait_for_completion_timeout(&mmio->wed_reset_complete, 3 * HZ)) {
++		dev_err(dev->dev, "wed reset complete timeout\n");
++		return -ETIMEDOUT;
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mt76_wed_dma_reset_checked);
++
++void mt76_wed_dma_reset(struct mt76_dev *dev)
++{
++	mt76_wed_dma_reset_checked(dev);
++}
++EXPORT_SYMBOL_GPL(mt76_wed_dma_reset);
+ 
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -435,8 +435,13 @@
+ 				 MT_WFDMA1_PCIE1_BUSY_ENA_RX_FIFO);
+ 	}
+ 
+-	mt76_poll(dev, MT_WFDMA_EXT_CSR_HIF_MISC,
+-		  MT_WFDMA_EXT_CSR_HIF_MISC_BUSY, 0, 1000);
++	if (!mt76_poll(dev, MT_WFDMA_EXT_CSR_HIF_MISC,
++		       MT_WFDMA_EXT_CSR_HIF_MISC_BUSY, 0, 1000) &&
++	    mt7915_npu_is_98k(dev) &&
++	    test_bit(MT76_RESET, &dev->mphy.state)) {
++		dev_err(mdev->dev, "98K recovery: HIF idle timeout\n");
++		return -ETIMEDOUT;
++	}
+ 
+ 	return mt7915_dma_start(dev, reset, true);
+ }
+@@ -700,7 +705,11 @@
+ 				 MT_WFDMA0_EXT0_RXWB_KEEP);
+ 	}
+ 
+-	mt76_wed_dma_reset(&dev->mt76);
++	err = mt76_wed_dma_reset_checked(&dev->mt76);
++	if (err && mt7915_npu_is_98k(dev)) {
++		WRITE_ONCE(dev->wed_reset_uncertain, true);
++		return err;
++	}
+ 
+ 	/* reset hw queues */
+ 	for (i = 0; i < __MT_TXQ_MAX; i++) {
