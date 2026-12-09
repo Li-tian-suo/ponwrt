@@ -10,7 +10,7 @@ quiescence or fix WED detach, and is not an active build patch.
 
 --- a/mt7915/mac.c
 +++ b/mt7915/mac.c
-@@ -1390,18 +1390,9 @@
+@@ -1420,18 +1420,9 @@
  		goto out;
  
  	if (mt7915_npu_is_98k(dev)) {
@@ -31,7 +31,7 @@ quiescence or fix WED detach, and is not an active build patch.
  	}
  
  	/* set the necessary init items */
-@@ -1435,6 +1425,20 @@
+@@ -1461,6 +1452,20 @@
  	}
  
  out:
