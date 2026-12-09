@@ -1,0 +1,54 @@
+Subject: [PATCH CANDIDATE] mt7915: contain 98K full restart failures after RX resume
+
+Extend the existing 149 NPU-start failure containment to failures from
+MCU reload, EEPROM configuration and radio restart that reach out with
+an error. RX NAPI has already been enabled for the MCU handshake, but
+TX NAPI and the worker are still disabled.
+
+Keep non-98K behavior unchanged. This candidate does not prove DMA
+quiescence or fix WED detach, and is not an active build patch.
+
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1390,18 +1390,9 @@
+ 		goto out;
+ 
+ 	if (mt7915_npu_is_98k(dev)) {
+ 		ret = mt7915_npu_start(dev);
+-		if (ret) {
+-			/* RX NAPI was re-enabled for the MCU handshake above. */
+-			set_bit(MT76_MCU_RESET, &dev->mphy.state);
+-			wake_up(&dev->mt76.mcu.wait);
+-			mt76_for_each_q_rx(mdev, i) {
+-				if (mdev->q_rx[i].ndesc)
+-					napi_disable(&dev->mt76.napi[i]);
+-			}
+-			mt7915_dma_recovery_fail(dev, ret);
+-			return ret;
+-		}
++		if (ret)
++			goto out;
+ 	}
+ 
+ 	/* set the necessary init items */
+@@ -1435,6 +1425,20 @@
+ 	}
+ 
+ out:
++	if (ret && mt7915_npu_is_98k(dev)) {
++		/* RX NAPI was re-enabled for the MCU handshake above. */
++		set_bit(MT76_RESET, &dev->mphy.state);
++		set_bit(MT76_MCU_RESET, &dev->mphy.state);
++		if (ext_phy)
++			set_bit(MT76_RESET, &ext_phy->state);
++		wake_up(&dev->mt76.mcu.wait);
++		mt76_for_each_q_rx(mdev, i) {
++			if (mdev->q_rx[i].ndesc)
++				napi_disable(&dev->mt76.napi[i]);
++		}
++		mt7915_dma_recovery_fail(dev, ret);
++		return ret;
++	}
+ 	/* reset done */
+ 	clear_bit(MT76_RESET, &dev->mphy.state);
+ 	if (phy2)
