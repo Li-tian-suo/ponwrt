@@ -21,7 +21,7 @@ Not an active build patch.
  			  void *type_data);
 --- a/wed.c
 +++ b/wed.c
-@@ -209,17 +209,27 @@
+@@ -209,16 +209,26 @@
  }
  EXPORT_SYMBOL_GPL(mt76_wed_net_setup_tc);
  
@@ -61,7 +61,6 @@ Not an active build patch.
 +	mt76_wed_dma_reset_checked(dev);
 +}
 +EXPORT_SYMBOL_GPL(mt76_wed_dma_reset);
- 
 --- a/mt7915/dma.c
 +++ b/mt7915/dma.c
 @@ -435,8 +435,13 @@
