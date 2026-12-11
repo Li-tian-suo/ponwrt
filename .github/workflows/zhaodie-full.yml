@@ -1,0 +1,163 @@
+name: Zhaodie AN7581 Full (CT CU ZN515)
+on:
+  push:
+    branches:
+      - zhaodie/full
+    paths:
+      - '.github/workflows/zhaodie-full.yml'
+      - 'configs/zhaodie-full.config'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zhaodie-full
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v6
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+      - name: Cache source downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: zhaodie-an7581-dl-${{ hashFiles('feeds.conf.default', 'configs/zhaodie-full.config') }}
+          restore-keys: zhaodie-an7581-dl-
+      - name: Install upstream feeds and exactly three third-party applications
+        run: |
+          cp feeds.conf.default feeds.conf
+          cat >> feeds.conf <<'EOF'
+          src-git-full istore https://github.com/istoreos/istore.git^a97ace34f2da358a015b094d326bba2697697f2e
+          src-git-full pwdeps https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^21737c8705fee0f8deaf95acc024fce5038b68cd
+          src-git-full passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git^4c8de81e885adbf8c081549a7569fe7081a42c43
+          src-git-full openclash https://github.com/vernesong/OpenClash.git^e553e82e01c697aefbe1555261a503f425e00ccd
+          EOF
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          ./scripts/feeds install -a -f -p pwdeps
+          ./scripts/feeds install -f -p istore luci-app-store luci-lib-taskd taskd
+          ./scripts/feeds install -f -p passwall luci-app-passwall
+          ./scripts/feeds install -f -p openclash luci-app-openclash
+          mkdir -p build-report
+          ./scripts/feeds list -f > build-report/feeds.lock
+          git rev-parse HEAD > build-report/source.sha
+      - name: Configure three devices, USB, all compatible kmods
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          base = Path('configs/an7581.config').read_text().splitlines()
+          overlay = Path('configs/zhaodie-full.config').read_text().splitlines()
+          def symbol(s):
+              m = re.match(r'(?:# )?(CONFIG_[^ =]+)(?:=| is not set)', s)
+              return m.group(1) if m else None
+          override = {symbol(s) for s in overlay if symbol(s)}
+          out = []
+          for s in base:
+              k = symbol(s)
+              if k in override:
+                  continue
+              if k and (k.startswith('CONFIG_TARGET_DEVICE_') or k.startswith('CONFIG_TARGET_airoha_an7581_DEVICE_')):
+                  continue
+              if k and k.startswith('CONFIG_PACKAGE_') and s.startswith('# '):
+                  continue
+              if k and k.startswith('CONFIG_PACKAGE_luci-app-passwall_'):
+                  continue
+              out.append(s)
+          Path('.config').write_text('\n'.join(out + overlay) + '\n')
+          PY
+          make defconfig
+          cp .config build-report/config.resolved
+          ./scripts/diffconfig.sh > build-report/config.diff
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          cfg = Path('.config').read_text()
+          required = [s.split('=')[0] for s in Path('configs/zhaodie-full.config').read_text().splitlines()
+                      if s.startswith('CONFIG_') and s.endswith('=y')]
+          missing = [s for s in required if not re.search(r'^'+re.escape(s)+r'=y$', cfg, re.M)]
+          devices = re.findall(r'^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_(.+)=y$', cfg, re.M)
+          expect = {'fiberhome_hg5585f-ct', 'fiberhome_hg5585f-cu', 'znxt_zn515xg-d'}
+          if set(devices) != expect:
+              raise SystemExit('unexpected target selection: ' + repr(devices))
+          forbidden = re.findall(r'^CONFIG_PACKAGE_(luci-app-(?:quickstart|istoreenhance|passwall2)|luci-theme-argon)=[ym]$', cfg, re.M)
+          if missing or forbidden:
+              raise SystemExit('missing selections: '+repr(missing)+'; forbidden: '+repr(forbidden))
+          kmods = re.findall(r'^CONFIG_PACKAGE_(kmod-[^=]+)=([ym])$', cfg, re.M)
+          report = f'compatible kmods selected: {len(kmods)}; built-in image packages: {sum(v=="y" for _,v in kmods)}; optional modules: {sum(v=="m" for _,v in kmods)}'
+          print(report)
+          Path('build-report/kmods-selected.txt').write_text(report+'\n'+'\n'.join(f'{k}={v}' for k,v in kmods)+'\n')
+          PY
+      - name: Download sources
+        run: make download -j8
+      - name: Compile firmware and kernel packages
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" V=s 2>&1 | tee build-report/build.log
+      - name: Verify three firmware images and package manifests
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('bin/targets/airoha/an7581')
+          for d in ('fiberhome_hg5585f-ct','fiberhome_hg5585f-cu','znxt_zn515xg-d'):
+              images=list(p.glob('*'+d+'*sysupgrade.itb'))
+              manifests=list(p.glob('*'+d+'*.manifest'))
+              if not images or not manifests: raise SystemExit('missing image or manifest: '+d)
+              for mf in manifests:
+                  packages={l.split()[0] for l in mf.read_text().splitlines() if l.strip()}
+                  expected={'luci-app-store','luci-app-passwall','luci-app-openclash','kmod-usb-storage','kmod-usb-net-rndis','kmod-usb-net-ipheth','kmod-fs-ntfs3'}
+                  forbidden={'luci-app-quickstart','luci-app-istoreenhance','luci-app-passwall2'}
+                  if expected-packages or forbidden&packages:
+                      raise SystemExit(f'{mf}: missing {expected-packages}, forbidden {forbidden&packages}')
+          mods=list(p.rglob('kmod-*.apk'))+list(p.rglob('kmod-*.ipk'))+list(Path('bin/packages').rglob('kmod-*.apk'))+list(Path('bin/packages').rglob('kmod-*.ipk'))
+          if not mods: raise SystemExit('no kmod packages produced')
+          Path('build-report/kmods-built.txt').write_text('\n'.join(str(x) for x in sorted(set(mods)))+'\n')
+          print('kmod package files:',len(set(mods)))
+          PY
+          df -h
+      - name: Package images and matching offline feeds
+        run: |
+          mkdir -p release
+          tar --zstd -cf release/zhaodie-an7581-target.tar.zst -C bin/targets/airoha an7581
+          tar --zstd -cf release/zhaodie-aarch64-packages.tar.zst -C bin/packages aarch64_cortex-a53
+          (cd release && sha256sum *.tar.zst > SHA256SUMS)
+      - name: Upload firmware and offline packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhaodie-an7581-full
+          path: release/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload configuration and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhaodie-build-report
+          path: build-report/
+          if-no-files-found: warn
+          retention-days: 14
