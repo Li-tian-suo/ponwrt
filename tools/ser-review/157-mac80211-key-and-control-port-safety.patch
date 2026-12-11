@@ -9,7 +9,9 @@ Ordered source patches (Git blob SHA):
 552-wifi-mac80211-drop-an-802.3-frame-whose-key-is-not-i.patch 7d3299d77faa5c2bc700c78a9963ed72df45a22c
 553-wifi-mac80211-drop-a-fast-xmit-frame-whose-key-is-no.patch e2eeea629e70422edd4ced3e36a064816b50c9f5
 
-Unmodified upstream diff blocks in upstream order. Not an active patch.
+Adapt 551 to the existing v7.2 address check (no dependency on 497)
+and 552 to local 009's nullable key selection; remaining diff blocks
+are upstream. Not an active patch.
 Release archive source unavailable in this session; hunk counts checked,
 not replayed. Verify intermediate patch dependencies and local 601
 intra-BSS hooks before activation. Rebase/squash repeated file blocks
@@ -87,31 +89,31 @@ only after actual full patch application.
  	void *sa = skb->data + ETH_ALEN;
  	void *da = skb->data;
  
-@@ -5197,7 +5198,8 @@ static void ieee80211_rx_8023(struct iee
- 		status->rx_flags |= IEEE80211_RX_NO_FLOW_LEARN;
- 	ieee80211_flow_learn(rx);
- 
+@@ -5200,4 +5201,5 @@ static void ieee80211_rx_8023(struct iee
 -	if (fast_rx->internal_forward) {
 +	if (fast_rx->internal_forward &&
 +	    ehdr->h_proto != fast_rx->control_port_protocol) {
  		struct sk_buff *xmit_skb = NULL;
  		if (is_multicast_ether_addr(da)) {
  			xmit_skb = skb_copy(skb, GFP_ATOMIC);
-@@ -5485,6 +5487,7 @@ static void __ieee80211_rx_handle_8023(s
+@@ -5485,6 +5487,9 @@ static void __ieee80211_rx_handle_8023(s
  	struct ieee80211_fast_rx *fast_rx;
  	struct ieee80211_rx_data rx;
  	struct sta_info *sta;
 +	struct ethhdr *ehdr;
++	static const u8 pae_group_addr[ETH_ALEN] __aligned(2) =
++		{ 0x01, 0x80, 0xc2, 0x00, 0x00, 0x03 };
  	int link_id = -1;
  
  	memset(&rx, 0, sizeof(rx));
-@@ -5520,6 +5523,11 @@ static void __ieee80211_rx_handle_8023(s
+@@ -5520,6 +5525,12 @@ static void __ieee80211_rx_handle_8023(s
  	if (!fast_rx)
  		goto drop;
  
 +	ehdr = (struct ethhdr *)skb->data;
 +	if (ehdr->h_proto == fast_rx->control_port_protocol &&
-+	    !ieee80211_control_port_dest_ok(&rx, ehdr))
++	    !ieee80211_is_our_addr(rx.sdata, ehdr->h_dest, NULL) &&
++	    !ether_addr_equal(ehdr->h_dest, pae_group_addr))
 +		goto drop;
 +
  	ieee80211_rx_8023(&rx, fast_rx, skb->len);
@@ -127,16 +129,17 @@ only after actual full patch application.
   */
  static ieee80211_tx_result
  ieee80211_select_key_8023(struct ieee80211_tx_data *tx)
-@@ -620,8 +621,10 @@ ieee80211_select_key_8023(struct ieee802
- 	if (unlikely(tx->key->flags & KEY_FLAG_TAINTED))
- 		return TX_DROP;
+@@ -615,7 +616,12 @@ ieee80211_select_key_8023(struct ieee802
+ 	}
  
--	if (tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)
--		info->control.hw_key = &tx->key->conf;
-+	if (unlikely(!(tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
-+		return TX_DROP;
+-	if (tx->key && tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)
++	if (tx->key) {
++		if (unlikely(tx->key->flags & KEY_FLAG_TAINTED) ||
++		    unlikely(!(tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
++			return TX_DROP;
 +
-+	info->control.hw_key = &tx->key->conf;
+ 		info->control.hw_key = &tx->key->conf;
++	}
  
  	return TX_CONTINUE;
  }
