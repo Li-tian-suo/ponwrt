@@ -1,0 +1,42 @@
+Subject: [PATCH CANDIDATE] mac80211: wake queues on device reopen after reconfig failure
+
+Upstream author: Felix Fietkau <nbd@nbd.name>
+Source: immortalwrt/immortalwrt fd1d588c866204832bd7dbefd1c22add17128454
+Ordered source patches (Git blob SHA):
+548-wifi-mac80211-wake-the-queues-when-the-device-starts.patch 8d0b7618a4698e147f4585af5e0790ab39e76fc8
+
+Unmodified upstream diff blocks in upstream order. Not an active patch.
+Release archive source unavailable in this session; hunk counts checked,
+not replayed. Verify intermediate patch dependencies and local 601
+intra-BSS hooks before activation. Rebase/squash repeated file blocks
+only after actual full patch application.
+
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1470,6 +1470,14 @@ int ieee80211_do_open(struct wireless_de
+ 	if (local->open_count == 0) {
+ 		/* here we can consider everything in good order (again) */
+ 		local->reconfig_failure = false;
++		/* a failed reconfig keeps the queues stopped for the shutdown,
++		 * and the reconfig of a pending restart wakes them itself
++		 */
++		if (!local->in_reconfig)
++			ieee80211_wake_queues_by_reason(&local->hw,
++							IEEE80211_MAX_QUEUE_MAP,
++							IEEE80211_QUEUE_STOP_REASON_SUSPEND,
++							false);
+ 
+ 		res = drv_start(local);
+ 		if (res) {
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -1978,9 +1978,6 @@ int ieee80211_reconfig(struct ieee80211_
+ 			WARN(1, "Hardware became unavailable upon resume. This could be a software issue prior to suspend or a hardware issue.\n");
+ 		else
+ 			WARN(1, "Hardware became unavailable during restart.\n");
+-		ieee80211_wake_queues_by_reason(hw, IEEE80211_MAX_QUEUE_MAP,
+-						IEEE80211_QUEUE_STOP_REASON_SUSPEND,
+-						false);
+ 		ieee80211_handle_reconfig_failure(local);
+ 		return res;
+ 	}
