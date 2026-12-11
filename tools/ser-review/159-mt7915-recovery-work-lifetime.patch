@@ -1,0 +1,157 @@
+Subject: [PATCH CANDIDATE] mt7915: gate recovery work on registered hardware
+
+Based on openwrt/mt76 ea9165bbc199f83575e0fe84dee5be887b9c0871
+and d7cb0fff992a7a5201edb00c7e4cf847e4a8e5e5 (Felix Fietkau).
+Adapt to local 144 terminal containment without the upstream full-reset
+queue or MCU command-lost infrastructure. Also guard dump-to-reset enqueue.
+No changes to DMA/register operations or NPU ABI. Candidate only.
+Check work cancellation lock order and FE/WED callback lifetime separately.
+
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -1302,6 +1302,13 @@
+ }
+ 
+-int mt7915_register_device(struct mt7915_dev *dev)
+-{
++static void mt7915_set_hw_init_done(struct mt7915_dev *dev, bool done)
++{
++	spin_lock_bh(&dev->mt76.lock);
++	dev->recovery.hw_init_done = done;
++	spin_unlock_bh(&dev->mt76.lock);
++}
++
++int mt7915_register_device(struct mt7915_dev *dev)
++{
+ 	struct mt7915_phy *phy2;
+ 	int ret;
+@@ -1353,5 +1360,5 @@
+ 	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
+ 
+-	dev->recovery.hw_init_done = true;
++	mt7915_set_hw_init_done(dev, true);
+ 
+ 	ret = mt7915_init_debugfs(&dev->phy);
+@@ -1365,6 +1372,10 @@
+ 	return 0;
+ 
+-unreg_ext_phy:
+-	if (phy2) {
++unreg_ext_phy:
++	mt7915_set_hw_init_done(dev, false);
++	cancel_work_sync(&dev->init_work);
++	cancel_work_sync(&dev->dump_work);
++	cancel_work_sync(&dev->reset_work);
++	if (phy2) {
+ 		mt7915_unregister_ext_phy(dev);
+ 		phy2 = NULL;
+@@ -1382,7 +1393,9 @@
+ }
+ 
+-void mt7915_unregister_device(struct mt7915_dev *dev)
+-{
+-	cancel_work_sync(&dev->dump_work);
++void mt7915_unregister_device(struct mt7915_dev *dev)
++{
++	mt7915_set_hw_init_done(dev, false);
++	cancel_work_sync(&dev->init_work);
++	cancel_work_sync(&dev->dump_work);
+ 	cancel_work_sync(&dev->reset_work);
+ 	cancel_work_sync(&dev->rc_work);
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1755,17 +1755,19 @@
+ skip_memdump:
+ 	mt7915_coredump_submit(dev);
+-skip_coredump:
+-	queue_work(dev->mt76.wq, &dev->reset_work);
+-}
+-
+-void mt7915_reset(struct mt7915_dev *dev)
+-{
+-	if (READ_ONCE(dev->dma_recovery_failed))
+-		return;
+-	if (!dev->recovery.hw_init_done)
+-		return;
+-
+-	if (dev->recovery.hw_full_reset)
+-		return;
++skip_coredump:
++	spin_lock_bh(&dev->mt76.lock);
++	if (dev->recovery.hw_init_done &&
++	    !READ_ONCE(dev->dma_recovery_failed))
++		queue_work(dev->mt76.wq, &dev->reset_work);
++	spin_unlock_bh(&dev->mt76.lock);
++}
++
++void mt7915_reset(struct mt7915_dev *dev)
++{
++	spin_lock_bh(&dev->mt76.lock);
++	if (READ_ONCE(dev->dma_recovery_failed) ||
++	    !dev->recovery.hw_init_done ||
++	    READ_ONCE(dev->recovery.hw_full_reset))
++		goto out;
+ 
+ 	/* wm/wa exception: do full recovery */
+@@ -1777,6 +1779,6 @@
+ 
+ 		mt7915_irq_disable(dev, MT_INT_MCU_CMD);
+-		queue_work(dev->mt76.wq, &dev->dump_work);
+-		return;
++		queue_work(dev->mt76.wq, &dev->dump_work);
++		goto out;
+ 	}
+ 
+@@ -1786,9 +1788,11 @@
+ 	}
+ 
+-	queue_work(dev->mt76.wq, &dev->reset_work);
+-	wake_up(&dev->reset_wait);
+-}
+-
+-void mt7915_mac_update_stats(struct mt7915_phy *phy)
++	queue_work(dev->mt76.wq, &dev->reset_work);
++	wake_up(&dev->reset_wait);
++out:
++	spin_unlock_bh(&dev->mt76.lock);
++}
++
++void mt7915_mac_update_stats(struct mt7915_phy *phy)
+ {
+ 	struct mt76_mib_stats *mib = &phy->mib;
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -171,10 +171,14 @@
+ 			cmd, seq);
+ 
+-		if (!test_and_set_bit(MT76_MCU_RESET, &dev->mphy.state)) {
+-			dev->recovery.restart = true;
+-			wake_up(&dev->mt76.mcu.wait);
+-			queue_work(dev->mt76.wq, &dev->reset_work);
+-			wake_up(&dev->reset_wait);
+-		}
++		spin_lock_bh(&dev->mt76.lock);
++		if (dev->recovery.hw_init_done &&
++		    !READ_ONCE(dev->dma_recovery_failed) &&
++		    !test_and_set_bit(MT76_MCU_RESET, &dev->mphy.state)) {
++			dev->recovery.restart = true;
++			wake_up(&dev->mt76.mcu.wait);
++			queue_work(dev->mt76.wq, &dev->reset_work);
++			wake_up(&dev->reset_wait);
++		}
++		spin_unlock_bh(&dev->mt76.lock);
+ 
+ 		return -ETIMEDOUT;
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -300,7 +300,7 @@
+ 		u32 wa_reset_count;
+ 		u32 wm_reset_count;
+-		bool hw_full_reset:1;
+-		bool hw_init_done:1;
+-		bool restart:1;
++		bool hw_full_reset;
++		bool hw_init_done;
++		bool restart;
+ 	} recovery;
+ 
