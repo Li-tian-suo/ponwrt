@@ -5,8 +5,8 @@ Sources: openwrt/mt76 4d24c73d71f6dfb78cb6c067aaccd74d3b04215f,
 734f912cdecbf5d68afff5bd88944b232d997517,
 8db5c6ac4c3f04ee4cc15798bcd30f999e8d077a.
 Upstream author: Felix Fietkau <nbd@nbd.name>.
-Adapt to local NPU station teardown. Apply before candidate 153, or
-refresh 153's full-reset context to use the new TWT cleanup.
+Adapt to local NPU station teardown. Apply after candidate 153;
+full-reset context uses the shared global WCID init helper.
 Not an active build patch.
 
 --- a/mt7915/mac.c
@@ -50,11 +50,11 @@ Not an active build patch.
 +	dev->twt.table_mask = 0;
 +	dev->twt.n_agrt = 0;
  
- 	i = mt76_wcid_alloc(dev->mt76.wcid_mask, MT7915_WTBL_STA);
- 	dev->mt76.global_wcid.idx = i;
+ 	mt7915_global_wcid_init(dev);
+ 	dev->recovery.hw_full_reset = false;
 --- a/mt7915/main.c
 +++ b/mt7915/main.c
-@@ -947,9 +947,9 @@
+@@ -947,18 +947,27 @@
  {
  	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
  	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
@@ -66,8 +66,6 @@ Not an active build patch.
 +	mt7915_intra_sta(dev, sta, false);
  	err = mt7915_npu_sta_clear(dev, msta->vif->phy->mt76->band_idx,
  				   msta->wcid.idx);
- 	if (err)
-@@ -955,10 +955,19 @@
  	if (err)
  		dev_warn(mdev->dev, "NPU station cleanup failed: %d\n", err);
  
