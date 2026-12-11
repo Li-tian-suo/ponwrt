@@ -1,0 +1,33 @@
+Subject: [PATCH CANDIDATE] mt7915: bound RX header gap and TX status walk
+
+Sources:
+openwrt/mt76 b44e6b269c854bb9a9167843e1320f05aa888465
+openwrt/mt76 7311c39c7bf054f990ba7cad37ae4b9c92f5fd3a
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name> (both upstream commits)
+Signed-off-by: Maoyi Xie <maoyixie.tju@gmail.com> (TX status fix)
+
+Keep both upstream changes, adapting only patch line offsets.
+Not active; no hardware or C build validation.
+
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -467,6 +467,9 @@
+ 	}
+ 
+ 	hdr_gap = (u8 *)rxd - skb->data + 2 * remove_pad;
++	if (hdr_gap >= skb_headlen(skb))
++		return -EINVAL;
++
+ 	if (hdr_trans && ieee80211_has_morefrags(fc)) {
+ 		struct ieee80211_vif *vif;
+ 		int err;
+@@ -1064,7 +1067,7 @@
+ {
+ 	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
+ 	__le32 *rxd = (__le32 *)skb->data;
+-	__le32 *end = (__le32 *)&skb->data[skb->len];
++	__le32 *end = (__le32 *)&skb->data[skb_headlen(skb)];
+ 	enum rx_pkt_type type;
+ 
+ 	type = le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE);
