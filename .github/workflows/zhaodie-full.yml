@@ -68,15 +68,25 @@ jobs:
           src-git-full openclash https://github.com/vernesong/OpenClash.git^e553e82e01c697aefbe1555261a503f425e00ccd
           EOF
           ./scripts/feeds update -a 2>&1 | tee build-report/feed-update.log
-          ./scripts/feeds install -a 2>&1 | tee build-report/feed-install.log
-          ./scripts/feeds install -a -f -p pwdeps
-          ./scripts/feeds install -f -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
-          ./scripts/feeds install -f -p passwall luci-app-passwall
-          ./scripts/feeds install -f -p openclash luci-app-openclash
+          # Install preferred feeds first. feeds install -f does not replace an
+          # already installed non-core source package from another feed.
+          {
+            ./scripts/feeds install -a -p pwdeps
+            ./scripts/feeds install -p passwall luci-app-passwall
+            ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
+            ./scripts/feeds install -p openclash luci-app-openclash
+            ./scripts/feeds install -a
+          } 2>&1 | tee build-report/feed-install.log
+          test -f package/feeds/passwall/luci-app-passwall/Makefile
+          test ! -e package/feeds/luci/luci-app-passwall
+          test -f package/feeds/istore/luci-app-store/Makefile
+          test -f package/feeds/openclash/luci-app-openclash/Makefile
+          grep -F 'Nftables_Transparent_Proxy' package/feeds/passwall/luci-app-passwall/Makefile
+          readlink -f package/feeds/passwall/luci-app-passwall > build-report/passwall-source.txt
           # The optional Qt5 GUI choice causes a recursive Kconfig dependency on this tree.
           # Remove only this non-required package link, retain other video/kernel packages.
           rm -f package/feeds/video/qt5base
-          ./scripts/feeds list -f > build-report/feeds.lock
+          ./scripts/feeds list -s -f > build-report/feeds.lock
       - name: Preflight CT configuration and package dependencies
         run: |
           set -euo pipefail
@@ -87,7 +97,7 @@ jobs:
             echo 'Kconfig recursion: stop before downloads/toolchain'; exit 1
           fi
           if [ -f tmp/.config-package.in ]; then
-            grep -A 18 -E '^config PACKAGE_(luci-app-store|luci-app-passwall|kmod-usb-printer|kmod-usb-hid|luci-lib-taskd|taskd|printer-support|input-support)' tmp/.config-package.in > build-report/package-symbols.txt || true
+            grep -A 25 -E '^[[:space:]]*config[[:space:]]+PACKAGE_(luci-app-store|luci-app-passwall|kmod-usb-printer|kmod-usb-hid|luci-lib-taskd|taskd|printer-support|input-support|tar|xz|libacl|libattr|libzstd|bzip2)' tmp/.config-package.in > build-report/package-symbols.txt || true
           fi
           ./scripts/diffconfig.sh > build-report/config.diff
           python3 scripts/zhaodie-build-check.py check-config
