@@ -1,0 +1,118 @@
+Subject: [PATCH CANDIDATE] mt7915: clean station RC and TWT state on reset/removal
+
+Sources: openwrt/mt76 4d24c73d71f6dfb78cb6c067aaccd74d3b04215f,
+22c089bd83bc74625087814d08da56a8b6d397cf,
+734f912cdecbf5d68afff5bd88944b232d997517,
+8db5c6ac4c3f04ee4cc15798bcd30f999e8d077a.
+Upstream author: Felix Fietkau <nbd@nbd.name>.
+Adapt to local NPU station teardown. Apply before candidate 153, or
+refresh 153's full-reset context to use the new TWT cleanup.
+Not an active build patch.
+
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1477,9 +1477,10 @@
+ 	return ret;
+ }
+ 
+-static void
+-mt7915_mac_full_reset(struct mt7915_dev *dev)
+-{
++static void
++mt7915_mac_full_reset(struct mt7915_dev *dev)
++{
++	struct mt7915_twt_flow *flow, *tmp;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt7915_phy *phy2;
+ 	int i;
+@@ -1519,10 +1520,22 @@
+ 	if (phy2)
+ 		phy2->omac_mask = 0;
+ 
+-	mt76_reset_device(&dev->mt76);
+-
+-	INIT_LIST_HEAD(&dev->sta_rc_list);
+-	INIT_LIST_HEAD(&dev->twt_list);
++	mt76_reset_device(&dev->mt76);
++
++	spin_lock_bh(&dev->mt76.sta_poll_lock);
++	while (!list_empty(&dev->sta_rc_list))
++		list_del_init(dev->sta_rc_list.next);
++	spin_unlock_bh(&dev->mt76.sta_poll_lock);
++
++	list_for_each_entry_safe(flow, tmp, &dev->twt_list, list) {
++		struct mt7915_sta *msta;
++
++		msta = container_of(flow, struct mt7915_sta, twt.flow[flow->id]);
++		msta->twt.flowid_mask &= ~BIT(flow->id);
++		list_del_init(&flow->list);
++	}
++	dev->twt.table_mask = 0;
++	dev->twt.n_agrt = 0;
+ 
+ 	i = mt76_wcid_alloc(dev->mt76.wcid_mask, MT7915_WTBL_STA);
+ 	dev->mt76.global_wcid.idx = i;
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -947,9 +947,9 @@
+ {
+ 	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
+ 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+-	int err;
+-
+-	mt7915_intra_sta(dev, sta, false);
++	int err, i;
++
++	mt7915_intra_sta(dev, sta, false);
+ 	err = mt7915_npu_sta_clear(dev, msta->vif->phy->mt76->band_idx,
+ 				   msta->wcid.idx);
+ 	if (err)
+@@ -955,10 +955,19 @@
+ 	if (err)
+ 		dev_warn(mdev->dev, "NPU station cleanup failed: %d\n", err);
+ 
+-	mt7915_mac_wtbl_update(dev, msta->wcid.idx,
+-			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+-
+-	spin_lock_bh(&mdev->sta_poll_lock);
++	mt7915_mac_wtbl_update(dev, msta->wcid.idx,
++			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
++
++	/* the firmware can still hold an agreement whose delete failed, so
++	 * its table entry stays counted
++	 */
++	for (i = 0; i < ARRAY_SIZE(msta->twt.flow); i++) {
++		if (msta->twt.flowid_mask & BIT(i))
++			list_del_init(&msta->twt.flow[i].list);
++	}
++	msta->twt.flowid_mask = 0;
++
++	spin_lock_bh(&mdev->sta_poll_lock);
+ 	if (!list_empty(&msta->wcid.poll_list))
+ 		list_del_init(&msta->wcid.poll_list);
+ 	if (!list_empty(&msta->rc_list))
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -1250,11 +1250,11 @@
+ 	struct mt7915_dev *dev = dev_get_drvdata(s->private);
+ 	struct mt7915_twt_flow *iter;
+ 
+-	rcu_read_lock();
++	mutex_lock(&dev->mt76.mutex);
+ 
+ 	seq_puts(s, "     wcid |       id |    flags |      exp | mantissa");
+ 	seq_puts(s, " | duration |            tsf |\n");
+-	list_for_each_entry_rcu(iter, &dev->twt_list, list)
++	list_for_each_entry(iter, &dev->twt_list, list)
+ 		seq_printf(s,
+ 			"%9d | %8d | %5c%c%c%c | %8d | %8d | %8d | %14lld |\n",
+ 			iter->wcid, iter->id,
+@@ -1265,7 +1265,7 @@
+ 			iter->exp, iter->mantissa,
+ 			iter->duration, iter->tsf);
+ 
+-	rcu_read_unlock();
++	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	return 0;
+ }
