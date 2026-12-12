@@ -194,3 +194,8 @@ U01 remaining: 1eebf4b WED join assumes generic MCU send rejects during MT76_MCU
 - backports 7.2 按 Makefile 259 份 patch -F0，611 最终版另行重放比对。mt76 21c0868e 正式 26 份加候选 150–156 实际 git apply，159 已作为正式 150，勿重复。161 分别应用。候选 150/151 依赖本地恢复隔离，153/155 涉及同一 reset，156 涉及跨设备 RX，不合并。GNU patch -F0 另在 mt76 145 失败，未证明完整 quilt。
 - ARM64 GCC 局部 Kbuild，generic + AN7581 配置片段。初次缺 NETFILTER 导致 nf_route 未声明，启用相关依赖后 retry.log 中流表路径、PCS、Airoha ETH/QDMA、PPE、WED、NPU 对象通过。启用两项 NPU 的 mt76.o、mt7915e.o 及候选组合对象通过，161 后正式 main.o 重编通过。mac80211.o 通过，缺内核 Module.symvers，modpost 失败。非完整 OpenWrt 构建，无云编译、实机或刷写。
 - 160 部分写入可能已发布 DMA，ring_error 标记 published/retired，阻止重试并保留 ring/buffer，可能占用内存，不能证明 DMA 已停。未变更 AN7583 固件或假设 Clanker ABI。仍需验证 144/146/149 与 FE 并发、token/NAPI、卸载和 UBI 双机型。回退用 git revert 17666dba9a 后再 revert 2f56c8e51e，会恢复旧补丁缺陷，不建议直接发布。
+
+## 2026-12-12 mt76 严格重放及 98K 回收顺序
+
+de0b157297 刷新 145/146/148 上下文。从 21c0868e 两棵干净树分别用 GNU patch -p1 -F0 --forward 和 git apply 逐份应用正式 27 份，16 个 GNU offset，零 fuzz/reject，diff -qr 排除 .git 后一致。
+296a61e272 候选 162 未启用。正式链后依次应用候选 150–156、162，mac.c/dma.c 与 ARM64 局部编译树一致，mt7915e.o 链接成功。NAPI 和 TX worker 暂停期间，98K 两条恢复路径在 checked FE 返回及 HIF idle 后、重启前回收队列和 token。不能证明 WED drain；尚需验证迟到 IRQ、WED 队列所有权和终止后卸载。未编译完整模块或实测。日志 source-replay/evidence/gnu.log、delaycc.log。本轮回退依次 revert 296a61e272、de0b157297。
