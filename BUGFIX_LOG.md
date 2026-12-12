@@ -199,3 +199,7 @@ U01 remaining: 1eebf4b WED join assumes generic MCU send rejects during MT76_MCU
 
 de0b157297 刷新 145/146/148 上下文。从 21c0868e 两棵干净树分别用 GNU patch -p1 -F0 --forward 和 git apply 逐份应用正式 27 份，16 个 GNU offset，零 fuzz/reject，diff -qr 排除 .git 后一致。
 296a61e272 候选 162 未启用。正式链后依次应用候选 150–156、162，mac.c/dma.c 与 ARM64 局部编译树一致，mt7915e.o 链接成功。NAPI 和 TX worker 暂停期间，98K 两条恢复路径在 checked FE 返回及 HIF idle 后、重启前回收队列和 token。不能证明 WED drain；尚需验证迟到 IRQ、WED 队列所有权和终止后卸载。未编译完整模块或实测。日志 source-replay/evidence/gnu.log、delaycc.log。本轮回退依次 revert 296a61e272、de0b157297。
+
+## 2026-12-12 WED 超时传播候选 4fb40dea95
+
+163 应用于 Linux 平台 999 之后，给 mtk_wed_ops 追加 checked 回调，原 void 调用保留。检查已有 WED busy/reset、WDMA RX、TX FIFO 和 early init 等待结果。164 应用于 mt76 候选 162 之后，98K WED 失败时锁存 uncertain，禁止继续回收。两树独立应用后 cmp 一致，ARM64 Airoha built-in.a、mt76.o、mt7915e.o（含 NPU）重编通过，见本地 evidence/wedcc.log、checkedcc.log。仅候选，需要同步重编所有 WED 使用者，不可混用旧模块。未验证原 FIFO 阈值、FE 等待者超时、卸载时 DMA 所有权及硬件恢复。不启用即回退，仓库撤销用 git revert 4fb40dea95。
