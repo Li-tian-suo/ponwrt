@@ -167,18 +167,38 @@ jobs:
         run: |
           python3 scripts/zhaodie-build-check.py check-output
           df -h
-      - name: Package CT firmware and matching offline feeds
+      - name: Stage directly flashable CT firmware
         run: |
           set -euo pipefail
-          mkdir -p release
-          tar --zstd -cf release/zhaodie-hg5585f-ct-target.tar.zst -C bin/targets/airoha an7581
-          tar --zstd -cf release/zhaodie-aarch64-packages.tar.zst -C bin/packages aarch64_cortex-a53
-          (cd release && sha256sum *.tar.zst > SHA256SUMS)
-      - name: Upload verified firmware and offline packages
+          mkdir -p release/firmware release/packages
+          shopt -s nullglob
+          images=(bin/targets/airoha/an7581/*fiberhome_hg5585f-ct*sysupgrade.itb)
+          test "${#images[@]}" -gt 0
+          for image in "${images[@]}"; do
+            test -s "$image"
+            cp "$image" release/firmware/
+            cp "${image%.itb}.manifest" release/firmware/
+          done
+          (cd release/firmware && sha256sum *.itb *.manifest > SHA256SUMS)
+      - name: Upload directly flashable CT firmware
         uses: actions/upload-artifact@v4
         with:
-          name: zhaodie-hg5585f-ct-full
-          path: release/*
+          name: zhaodie-hg5585f-ct-FLASH-ITB
+          path: release/firmware/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+      - name: Package matching offline feeds
+        run: |
+          set -euo pipefail
+          tar --zstd -cf release/packages/zhaodie-hg5585f-ct-target.tar.zst -C bin/targets/airoha an7581
+          tar --zstd -cf release/packages/zhaodie-aarch64-packages.tar.zst -C bin/packages aarch64_cortex-a53
+          (cd release/packages && sha256sum *.tar.zst > SHA256SUMS)
+      - name: Upload offline packages separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhaodie-hg5585f-ct-OFFLINE-PACKAGES
+          path: release/packages/
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
