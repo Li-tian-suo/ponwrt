@@ -1,0 +1,135 @@
+Subject: [PATCH CANDIDATE] mt7915: serialize FE completion reuse with reset worker
+
+Requires kernel 163 and mt76 stack through 164. Publish after reinit, guard the second wait and report terminal failure to the FE waiter. No lock across RTNL, MCU calls or sleeps. Does not provide transaction IDs or detach synchronization.
+
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index 5a31a27..6cd25da 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -727,10 +727,32 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 				 MT_WFDMA0_EXT0_RXWB_KEEP);
+ 	}
+ 
+-	err = mt76_wed_dma_reset_checked(&dev->mt76);
+-	if (err && mt7915_npu_is_98k(dev)) {
+-		WRITE_ONCE(dev->wed_reset_uncertain, true);
+-		return err;
++	if (is_98k) {
++		struct mt76_dev *mdev = &dev->mt76;
++
++		spin_lock_bh(&mdev->lock);
++		if (READ_ONCE(dev->wed_reset_uncertain)) {
++			spin_unlock_bh(&mdev->lock);
++			return -ESHUTDOWN;
++		}
++		if (test_bit(MT76_STATE_WED_RESET, &mdev->phy.state)) {
++			dev->wed_fe_waiting = true;
++			spin_unlock_bh(&mdev->lock);
++
++			err = mt76_wed_dma_reset_checked(mdev);
++
++			spin_lock_bh(&mdev->lock);
++			dev->wed_fe_waiting = false;
++			if (err)
++				WRITE_ONCE(dev->wed_reset_uncertain, true);
++			if (READ_ONCE(dev->wed_reset_uncertain)) {
++				spin_unlock_bh(&mdev->lock);
++				return err ?: -ESHUTDOWN;
++			}
++		}
++		spin_unlock_bh(&mdev->lock);
++	} else {
++		mt76_wed_dma_reset(&dev->mt76);
+ 	}
+ 
+ 	/* Both recovery paths still have NAPI and the TX worker disabled.
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 03b6ff6..7e25b7b 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1309,7 +1309,11 @@ static void mt7915_dma_recovery_fail(struct mt7915_dev *dev, int err)
+ {
+ 	int i;
+ 
++	spin_lock_bh(&dev->mt76.lock);
+ 	WRITE_ONCE(dev->dma_recovery_failed, true);
++	if (test_bit(MT76_STATE_WED_RESET, &dev->mphy.state))
++		complete(&dev->mt76.mmio.wed_reset);
++	spin_unlock_bh(&dev->mt76.lock);
+ 	mt7915_npu_stop(dev);
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+ 		mtk_wed_device_stop(&dev->mt76.mmio.wed);
+diff --git a/mt7915/mmio.c b/mt7915/mmio.c
+index 5b9e045..b38a66b 100644
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -609,18 +609,29 @@ static int mt7915_mmio_wed_reset(struct mtk_wed_device *wed)
+ 
+ 	ASSERT_RTNL();
+ 
+-	if (READ_ONCE(dev->dma_recovery_failed) ||
+-	    READ_ONCE(dev->wed_reset_uncertain))
++	spin_lock_bh(&mdev->lock);
++	if (!dev->recovery.hw_init_done ||
++	    READ_ONCE(dev->dma_recovery_failed) ||
++	    READ_ONCE(dev->wed_reset_uncertain)) {
++		spin_unlock_bh(&mdev->lock);
+ 		return -ESHUTDOWN;
++	}
+ 
+-	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state))
++	/* The FE callback may return before the DMA worker consumes its
++	 * acknowledgement. Do not reinitialize either completion then.
++	 */
++	if (dev->wed_fe_waiting ||
++	    test_bit(MT76_STATE_WED_RESET, &mphy->state)) {
++		spin_unlock_bh(&mdev->lock);
+ 		return -EBUSY;
++	}
+ 
+ 	if (mt7915_npu_is_98k(dev)) {
+-		/* FE may have completed a previous, already finished reset. */
+ 		reinit_completion(&mdev->mmio.wed_reset);
+ 		reinit_completion(&mdev->mmio.wed_reset_complete);
+ 	}
++	set_bit(MT76_STATE_WED_RESET, &mphy->state);
++	spin_unlock_bh(&mdev->lock);
+ 	mt7915_intra_flush(dev);
+ 	ret = mt7915_mcu_set_ser(dev, SER_RECOVER, SER_SET_RECOVER_L1,
+ 				 mphy->band_idx);
+@@ -629,15 +640,23 @@ static int mt7915_mmio_wed_reset(struct mtk_wed_device *wed)
+ 
+ 	rtnl_unlock();
+ 	if (!wait_for_completion_timeout(&mdev->mmio.wed_reset, 20 * HZ)) {
++		/* RTNL reacquisition can block while the worker advances. */
++		if (mt7915_npu_is_98k(dev))
++			WRITE_ONCE(dev->wed_reset_uncertain, true);
+ 		dev_err(mdev->dev, "wed reset timeout\n");
+ 		ret = -ETIMEDOUT;
+ 	}
+ 	rtnl_lock();
+ out:
++	spin_lock_bh(&mdev->lock);
++	if (!ret && (!dev->recovery.hw_init_done ||
++		     READ_ONCE(dev->dma_recovery_failed)))
++		ret = -ESHUTDOWN;
+ 	/* A late completion has no transaction ID; do not reuse it on 98K. */
+ 	if (ret && mt7915_npu_is_98k(dev))
+ 		WRITE_ONCE(dev->wed_reset_uncertain, true);
+ 	clear_bit(MT76_STATE_WED_RESET, &mphy->state);
++	spin_unlock_bh(&mdev->lock);
+ 
+ 	return ret;
+ }
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index 0cc2776..2fff436 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -294,6 +294,7 @@ struct mt7915_dev {
+ 	/* A failed 98K DMA recovery cannot safely be retried in place. */
+ 	bool dma_recovery_failed;
+ 	bool wed_reset_uncertain;
++	bool wed_fe_waiting; /* protected by mt76.lock */
+ 
+ 	struct {
+ 		u32 state;
