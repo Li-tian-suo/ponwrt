@@ -174,3 +174,10 @@ Base d5e2b3da57112a6fd92258b1903779d4743c8016, fixed mt76 21c0868e12ee8a40705c83
 Exact context replay on four files init.c/mac.c/mcu.c/mt7915.h: active 30/30, existing candidates 150(2)/153(4)/154(2)/155(2), new 159(9), total 50/50. Source re-read confirms 144 terminal guard retained. Base irq-mask helpers use separate mmio.irq_lock, init_work initialized before the late unwind paths. This is not comprehensive lockdep, full patch chain, C compilation or hardware testing. 159 remains in tools, not active.
 
 U01 remaining: 1eebf4b WED join assumes generic MCU send rejects during MT76_MCU_RESET with -ESHUTDOWN; pinned mcu.c mt76_mcu_skb_send_and_get_msg has no such check, mt7915_mcu_set_ser sends without response. Cannot blindly swallow -ESHUTDOWN or claim atomic exclusion from IRQ reset. 146 completion reinit and terminal latch remain; 141 intra_flush takes mt7915_intra_lock and PPE flush, must check lock order and FE provider lifetime before moving under mdev->mutex. 1b1cffe requires shared MCU command-gating infrastructure and non-98K retry separation. Do not import upstream L1 abort that resumes TX/NAPI on uncertain 98K DMA. V01/V03 remain open. No active driver changes, no master build/flash. Independent zhaodie/full workflow kept separate.
+
+## 2026-12-12 分支审查：CI 诊断选择性迁移
+
+- 从 `debug/release-verbose` 的 `491f6821d1943c1e69a949d995fce5854e5793fa` 提取失败诊断功能，不合并其旧 AN7583 基线。提交：`584dab4`（release）、`2a030c8`（三机型 Full）、`aca7177`（FiberHome UBI Full）。仅在 make 失败后打印最近 40 个非空包日志的尾部及最多 30 条依赖错误；保留失败状态、原有 build.log/诊断上传及手动触发机制。
+- 本地独立 Bash 语法检查及无 logs 目录、含空格路径和依赖错误的模拟日志测试通过；尚未运行 GitHub Actions 或实际固件编译。
+- AN7583 旧验证固件已迁移至 `package/firmware/fiberhome-an7583-npu-firmware/files/`：RV32 Git blob `57c6aca9f7d37525755d61cac6daad3cc950a883`，DATA Git blob `cea39ff21763e384ac33407c2d8680b6869df183`，均与 `hg5580a-hg5380a` 完全一致；共享 DTS 选择该固件，独立 Full 工作流选择对应包。未重编译或实机复验，旧分支暂保留。
+- master 已固定 Naoki66 PON userspace，不直接移植旧 integration 的 LOID 补丁。RX08、r16、zhaodie/full 等实验分支暂不合并；未删除分支、未改 NPU/Wi-Fi 驱动、未主动触发云编译。
