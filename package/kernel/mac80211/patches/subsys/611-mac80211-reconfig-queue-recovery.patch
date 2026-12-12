@@ -1,4 +1,4 @@
-Subject: [PATCH CANDIDATE] mac80211: wake queues on device reopen after reconfig failure
+Subject: [PATCH] mac80211: wake queues on device reopen after reconfig failure
 
 Upstream author: Felix Fietkau <nbd@nbd.name>
 Source: immortalwrt/immortalwrt fd1d588c866204832bd7dbefd1c22add17128454
@@ -6,13 +6,21 @@ Ordered source patches (Git blob SHA):
 548-wifi-mac80211-wake-the-queues-when-the-device-starts.patch 8d0b7618a4698e147f4585af5e0790ab39e76fc8
 
 diff --git a/net/mac80211/iface.c b/net/mac80211/iface.c
-index 4f1edbb..bade803 100644
+index 4f1edbb..93d9a98 100644
 --- a/net/mac80211/iface.c
 +++ b/net/mac80211/iface.c
-@@ -1467,6 +1467,14 @@ int ieee80211_do_open(struct wireless_dev *wdev, bool coming_up)
+@@ -1467,7 +1467,6 @@ int ieee80211_do_open(struct wireless_dev *wdev, bool coming_up)
  	if (local->open_count == 0) {
  		/* here we can consider everything in good order (again) */
  		local->reconfig_failure = false;
+-
+ 		res = drv_start(local);
+ 		if (res) {
+ 			/*
+@@ -1476,6 +1475,15 @@ int ieee80211_do_open(struct wireless_dev *wdev, bool coming_up)
+ 			 */
+ 			goto err_flow_tbl;
+ 		}
 +		/* a failed reconfig keeps the queues stopped for the shutdown,
 +		 * and the reconfig of a pending restart wakes them itself
 +		 */
@@ -21,9 +29,10 @@ index 4f1edbb..bade803 100644
 +							IEEE80211_MAX_QUEUE_MAP,
 +							IEEE80211_QUEUE_STOP_REASON_SUSPEND,
 +							false);
- 
- 		res = drv_start(local);
- 		if (res) {
++
+ 		ieee80211_led_radio(local, true);
+ 		ieee80211_mod_tpt_led_trig(local,
+ 					   IEEE80211_TPT_LEDTRIG_FL_RADIO, 0);
 diff --git a/net/mac80211/util.c b/net/mac80211/util.c
 index a439976..11647c8 100644
 --- a/net/mac80211/util.c
