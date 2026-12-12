@@ -1,0 +1,26 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -1000,10 +1000,22 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 			if (err)
+ 				goto ring_error;
+ 		} else {
+-			regmap_write(priv->npu->regmap, q->regs + 4, MT7915_NPU_DESC_NUM);
+-			regmap_write(priv->npu->regmap, q->regs + 8, 0);
+-			regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
++			err = regmap_write(priv->npu->regmap, q->regs + 4,
++					   MT7915_NPU_DESC_NUM);
++			if (err)
++				goto ring_error;
++			err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
++			if (err)
++				goto ring_error;
++			err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
++			if (err)
++				goto ring_error;
+ 			dma_wmb();
+-			regmap_write(priv->npu->regmap, q->regs, lower_32_bits(q->desc_dma));
++			err = regmap_write(priv->npu->regmap, q->regs,
++					   lower_32_bits(q->desc_dma));
++			if (err)
++				goto ring_error;
+ 		}
