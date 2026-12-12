@@ -9,9 +9,10 @@ import sys
 REPORT = Path("build-report")
 OVERLAY = Path("configs/zhaodie-full.config")
 DEVICE = "fiberhome_hg5585f-ct"
-APPS = {"luci-app-store", "luci-app-passwall", "luci-app-openclash"}
+APPS = {"luci-app-store", "luci-app-passwall", "luci-app-openclash", "luci-app-diskman", "luci-theme-argon",
+        "luci-i18n-diskman-zh-cn"}
 FORBIDDEN = ("luci-app-quickstart", "luci-app-istoreenhance", "luci-app-passwall2",
-             "luci-app-store-home", "luci-app-homepage", "luci-theme-argon")
+             "luci-app-store-home", "luci-app-homepage")
 
 def symbol(line):
     m = re.match(r"(?:# )?(CONFIG_[^ =]+)(?:=| is not set)", line)
