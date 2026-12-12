@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fail closed on profile, package and artifact mismatches."""
 from pathlib import Path
+import os
 import re
+import subprocess
 import sys
 
 REPORT = Path("build-report")
@@ -54,15 +56,54 @@ def check_config():
         raise SystemExit(f"missing={sorted(missing)} forbidden={forbidden}; verify ALL_KMODS")
     print("CONFIG_PASS")
 
+def image_manifest(image):
+    """Generate the manifest from the per-device rootfs named in this FIT's ITS."""
+    its_files = list(Path("build_dir").glob(
+        "target-*/linux-airoha_an7581/tmp/" + image.name + ".its"))
+    if len(its_files) != 1:
+        raise SystemExit(f"{image}: expected one FIT source, got {its_files}")
+    its = its_files[0]
+    kdir = its.parent.parent.resolve()
+    matches = re.findall(r'data\s*=\s*/incbin/\("([^"\n]+/root\.squashfs\+pkg=([0-9a-fA-F]+)\.pagesync)"\)\s*;',
+                         its.read_text())
+    if len(matches) != 1:
+        raise SystemExit(f"{its}: expected one per-device squashfs rootfs, got {matches}")
+    blob, root_id = matches[0]
+    blob = Path(blob).resolve()
+    if blob.parent != kdir or not blob.is_file() or not blob.stat().st_size:
+        raise SystemExit(f"{its}: missing or unexpected rootfs blob {blob}")
+    root = (kdir / ("target-dir-" + root_id)).resolve()
+    if root.parent != kdir or not root.is_dir():
+        raise SystemExit(f"{its}: missing or unexpected per-device root directory {root}")
+    # Use the same host APK list flags as OpenWrt Image/Manifest, but query
+    # the device root rather than TARGET_DIR_ORIG (the common rootfs).
+    top = Path.cwd()
+    host = top / "staging_dir/host/bin"
+    output = subprocess.run(
+        [str(host / "fakeroot"), str(host / "apk"), "--root", str(root),
+         "--keys-dir", str(top), "--no-logfile", "--preserve-env", "list",
+         "--quiet", "--manifest", "--no-network", "--repositories-file", "/dev/null"],
+        env={**os.environ, "IPKG_INSTROOT": str(root)},
+        check=True, text=True, stdout=subprocess.PIPE).stdout
+    rows = sorted(line.strip() for line in output.splitlines() if line.strip())
+    if not rows or any(len(line.split()) < 2 for line in rows):
+        raise SystemExit(f"{root}: empty or malformed APK manifest")
+    mf = image.with_suffix(".manifest")
+    mf.write_text("\n".join(line.replace(" ", " - ", 1) for line in rows) + "\n")
+    (REPORT / mf.name).write_text(mf.read_text())
+    print(f"device manifest: {mf} (rootfs={root.name})")
+    return mf
+
+
 def check_output():
     check_config()
     target = Path("bin/targets/airoha/an7581")
     images = list(target.glob("*"+DEVICE+"*sysupgrade.itb"))
-    manifests = list(target.glob("*"+DEVICE+"*.manifest"))
-    if not images or not all(p.stat().st_size for p in images) or not manifests:
-        raise SystemExit("CT sysupgrade or device manifest missing")
+    if not images or not all(p.stat().st_size for p in images):
+        raise SystemExit("CT sysupgrade image missing")
     if any(DEVICE not in p.name for p in target.glob("*sysupgrade.itb")):
         raise SystemExit("unexpected non-CT sysupgrade image")
+    manifests = [image_manifest(image) for image in images]
     expected = APPS | {k.removeprefix("CONFIG_PACKAGE_") for k in required()
                        if k.startswith("CONFIG_PACKAGE_kmod-")}
     for mf in manifests:
