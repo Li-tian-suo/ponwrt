@@ -185,3 +185,12 @@ U01 remaining: 1eebf4b WED join assumes generic MCU send rejects during MT76_MCU
 - 本地独立 Bash 语法检查及无 logs 目录、含空格路径和依赖错误的模拟日志测试通过；尚未运行 GitHub Actions 或实际固件编译。
 - AN7583 旧验证固件已迁移至 `package/firmware/fiberhome-an7583-npu-firmware/files/`：RV32 Git blob `57c6aca9f7d37525755d61cac6daad3cc950a883`，DATA Git blob `cea39ff21763e384ac33407c2d8680b6869df183`，均与 `hg5580a-hg5380a` 完全一致；共享 DTS 选择该固件，独立 Full 工作流选择对应包。未重编译或实机复验，旧分支暂保留。
 - master 已固定 Naoki66 PON userspace，不直接移植旧 integration 的 LOID 补丁。RX08、r16、zhaodie/full 等实验分支暂不合并；未删除分支、未改 NPU/Wi-Fi 驱动、未主动触发云编译。
+
+## 2026-12-12 WSL2 ARM64 实际重放与局部编译
+
+- d4bf9d9e6c 合并远端 426dfc1c28，保留 CI 更新。2f56c8e51e 修复补丁链，17666dba9a 将唤醒移至 drv_start 成功后并在 mt7915_start 持锁检查 DMA/WED 终止标志。
+- 修正前次结论。610/611 原目录未被 PatchDir 使用，旧 610 含字面反斜线 n、缺循环变量，旧 611 删除成功唤醒，160 原 hunk 损坏。改用 subsys，按 157/158 来源重建，保留正常重配置唤醒、无密钥路径和普通 802.11 软件加密路径。未上传 PTK 禁用 fast RX，802.3 和 fast TX 无软件加密能力时拒发。删除/重装密钥及 NPU PN、BA 仍需实测。
+- Windows 链接复制失败后在 Ubuntu /home/codex-linux ext4 重新解包 Linux 6.18.60，SHA256 3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e。generic/files overlay 后按 C 序 git apply --verbose，final.log 233+284+75+203=795，281 个 offset，零 fuzz/reject。初次失败及修订过程见本地 source-replay/evidence 下 strict、fresh、last 等日志。993 提供 PPE reason API，994–997 扩展 RX/mailbox，998 系列依赖前序 PPE/WED，999 为交换机补丁。
+- backports 7.2 按 Makefile 259 份 patch -F0，611 最终版另行重放比对。mt76 21c0868e 正式 26 份加候选 150–156 实际 git apply，159 已作为正式 150，勿重复。161 分别应用。候选 150/151 依赖本地恢复隔离，153/155 涉及同一 reset，156 涉及跨设备 RX，不合并。GNU patch -F0 另在 mt76 145 失败，未证明完整 quilt。
+- ARM64 GCC 局部 Kbuild，generic + AN7581 配置片段。初次缺 NETFILTER 导致 nf_route 未声明，启用相关依赖后 retry.log 中流表路径、PCS、Airoha ETH/QDMA、PPE、WED、NPU 对象通过。启用两项 NPU 的 mt76.o、mt7915e.o 及候选组合对象通过，161 后正式 main.o 重编通过。mac80211.o 通过，缺内核 Module.symvers，modpost 失败。非完整 OpenWrt 构建，无云编译、实机或刷写。
+- 160 部分写入可能已发布 DMA，ring_error 标记 published/retired，阻止重试并保留 ring/buffer，可能占用内存，不能证明 DMA 已停。未变更 AN7583 固件或假设 Clanker ABI。仍需验证 144/146/149 与 FE 并发、token/NAPI、卸载和 UBI 双机型。回退用 git revert 17666dba9a 后再 revert 2f56c8e51e，会恢复旧补丁缺陷，不建议直接发布。
