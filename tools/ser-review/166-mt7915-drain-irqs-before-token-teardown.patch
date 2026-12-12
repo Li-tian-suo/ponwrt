@@ -1,0 +1,302 @@
+Subject: [PATCH CANDIDATE] mt7915: drain IRQ users before token teardown
+
+Apply after 165, with kernel 163. Free registered shared IRQs before
+WED detach and ieee80211_free_hw. Remember PCI vector ownership on
+probe unwind. Drain tasklets and TX NAPI before returning tokens, and
+unwind late probe failure once both NAPI sets have been installed.
+Keep the original cleanup entry for other drivers.
+
+Host teardown ordering only. WFDMA disable and WED stop do not prove
+bus idle. Validate hardware drain, independent HIF removal and partial
+queue allocation failures before enabling.
+diff --git a/dma.c b/dma.c
+index 1c8a788..2218961 100644
+--- a/dma.c
++++ b/dma.c
+@@ -1208,7 +1208,8 @@ void mt76_dma_attach(struct mt76_dev *dev)
+ }
+ EXPORT_SYMBOL_GPL(mt76_dma_attach);
+ 
+-void mt76_dma_cleanup(struct mt76_dev *dev)
++void mt76_dma_cleanup_with_tokens(struct mt76_dev *dev,
++				  void (*release)(struct mt76_dev *))
+ {
+ 	int i;
+ 
+@@ -1216,6 +1217,9 @@ void mt76_dma_cleanup(struct mt76_dev *dev)
+ 	napi_disable(&dev->tx_napi);
+ 	netif_napi_del(&dev->tx_napi);
+ 
++	if (release)
++		release(dev);
++
+ 	for (i = 0; i < ARRAY_SIZE(dev->phys); i++) {
+ 		struct mt76_phy *phy = dev->phys[i];
+ 		int j;
+@@ -1250,4 +1254,10 @@ void mt76_dma_cleanup(struct mt76_dev *dev)
+ 	free_netdev(dev->napi_dev);
+ 	free_netdev(dev->tx_napi_dev);
+ }
++EXPORT_SYMBOL_GPL(mt76_dma_cleanup_with_tokens);
++
++void mt76_dma_cleanup(struct mt76_dev *dev)
++{
++	mt76_dma_cleanup_with_tokens(dev, NULL);
++}
+ EXPORT_SYMBOL_GPL(mt76_dma_cleanup);
+diff --git a/dma.h b/dma.h
+index e5ff22e..c795c24 100644
+--- a/dma.h
++++ b/dma.h
+@@ -169,6 +169,8 @@ enum mt76_dma_wed_ind_reason {
+ 
+ int mt76_dma_rx_poll(struct napi_struct *napi, int budget);
+ void mt76_dma_attach(struct mt76_dev *dev);
++void mt76_dma_cleanup_with_tokens(struct mt76_dev *dev,
++				  void (*release)(struct mt76_dev *));
+ void mt76_dma_cleanup(struct mt76_dev *dev);
+ int mt76_dma_rx_fill(struct mt76_dev *dev, struct mt76_queue *q,
+ 		     bool allow_direct);
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index 6cd25da..dad8df3 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -645,6 +645,7 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
+ 	netif_napi_add_tx(dev->mt76.tx_napi_dev, &dev->mt76.tx_napi,
+ 			  mt7915_poll_tx);
+ 	napi_enable(&dev->mt76.tx_napi);
++	dev->dma_napi_ready = true;
+ 
+ 	return mt7915_dma_enable(dev, false);
+ }
+@@ -820,10 +821,24 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 	return mt7915_dma_enable(dev, !force);
+ }
+ 
++static void mt7915_release_tokens(struct mt76_dev *mdev)
++{
++	/* A TX poll already completing when IRQs were removed could have
++	 * queued the tasklet one last time. TX NAPI is now disabled.
++	 */
++	tasklet_kill(&mdev->irq_tasklet);
++	mt76_connac2_tx_token_put(mdev);
++}
++
+ void mt7915_dma_cleanup(struct mt7915_dev *dev)
+ {
++	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
++		mtk_wed_device_stop(&dev->mt76.mmio.wed);
+ 	mt7915_dma_disable(dev, true);
+ 	mt7915_npu_cleanup(dev);
+ 
+-	mt76_dma_cleanup(&dev->mt76);
++	/* Return TXWIs only after the TX worker and TX NAPI have stopped,
++	 * but before the common cleanup frees the TXWI cache.
++	 */
++	mt76_dma_cleanup_with_tokens(&dev->mt76, mt7915_release_tokens);
+ }
+diff --git a/mt7915/init.c b/mt7915/init.c
+index 9c3ffb6..3bd6851 100644
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -1297,10 +1297,13 @@ static void mt7915_stop_hardware(struct mt7915_dev *dev)
+ 		if (!mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
+ 			napi_disable(&dev->mt76.napi[i]);
+ 	}
+-	mt7915_mcu_exit(dev);
+-	mt76_connac2_tx_token_put(&dev->mt76);
++	if (test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state) &&
++	    !READ_ONCE(dev->dma_recovery_failed))
++		mt7915_mcu_exit(dev);
++	else
++		skb_queue_purge(&dev->mt76.mcu.res_q);
++	mt7915_release_irqs(dev);
+ 	mt7915_dma_cleanup(dev);
+-	tasklet_disable(&dev->mt76.irq_tasklet);
+ 
+ 	if (is_mt798x(&dev->mt76))
+ 		mt7986_wmac_disable(dev);
+@@ -1338,8 +1341,12 @@ int mt7915_register_device(struct mt7915_dev *dev)
+ 		return PTR_ERR(phy2);
+ 
+ 	ret = mt7915_init_hardware(dev, phy2);
+-	if (ret)
++	if (ret) {
++		/* DMA enable and firmware setup can fail after NAPI is live. */
++		if (dev->dma_napi_ready)
++			goto stop_hw;
+ 		goto free_phy2;
++	}
+ 
+ 	mt7915_init_wiphy(&dev->phy);
+ 
+diff --git a/mt7915/mmio.c b/mt7915/mmio.c
+index b38a66b..05aae97 100644
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -864,7 +864,7 @@ static void mt7915_irq_tasklet(struct tasklet_struct *t)
+ 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+ 	u32 intr, intr1, mask;
+ 
+-	if (READ_ONCE(dev->dma_recovery_failed))
++	if (READ_ONCE(dev->irq_stopping) || READ_ONCE(dev->dma_recovery_failed))
+ 		return;
+ 
+ 	if (mtk_wed_device_active(wed)) {
+@@ -931,6 +931,27 @@ static void mt7915_irq_tasklet(struct tasklet_struct *t)
+ 	}
+ }
+ 
++/* Called after both IRQ requests succeeded, including late probe unwind.
++ * devm would otherwise release these after ieee80211_free_hw().
++ */
++void mt7915_release_irqs(struct mt7915_dev *dev)
++{
++	struct mt76_dev *mdev = &dev->mt76;
++
++	if (!dev->irq_registered)
++		return;
++
++	WRITE_ONCE(dev->irq_stopping, true);
++	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
++	mt7915_irq_disable(dev, ~0U);
++	if (dev->hif2)
++		devm_free_irq(mdev->dev, dev->hif2->irq, dev);
++	devm_free_irq(mdev->dev, dev->main_irq, dev);
++	tasklet_kill(&mdev->irq_tasklet);
++	mt7915_irq_disable(dev, ~0U);
++	dev->irq_registered = false;
++}
++
+ irqreturn_t mt7915_irq_handler(int irq, void *dev_instance)
+ {
+ 	struct mt7915_dev *dev = dev_instance;
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index 2fff436..361f2c3 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -270,6 +270,10 @@ struct mt7915_dev {
+ 	struct mt7915_npu *npu;
+ 
+ 	struct mt7915_hif *hif2;
++	int main_irq;
++	bool irq_registered;
++	bool dma_napi_ready;
++	bool irq_stopping;
+ 	struct mt7915_reg_desc reg;
+ 	u8 q_id[MT7915_MAX_QUEUE];
+ 	u32 q_int_mask[MT7915_MAX_QUEUE];
+@@ -472,6 +476,7 @@ static inline void mt7986_wmac_disable(struct mt7915_dev *dev)
+ struct mt7915_dev *mt7915_mmio_probe(struct device *pdev,
+ 				     void __iomem *mem_base, u32 device_id);
+ void mt7915_wfsys_reset(struct mt7915_dev *dev);
++void mt7915_release_irqs(struct mt7915_dev *dev);
+ irqreturn_t mt7915_irq_handler(int irq, void *dev_instance);
+ u64 __mt7915_get_tsf(struct ieee80211_hw *hw, struct mt7915_vif *mvif);
+ u32 mt7915_wed_init_buf(void *ptr, dma_addr_t phys, int token_id);
+@@ -723,7 +728,7 @@ void mt7915_dual_hif_set_irq_mask(struct mt7915_dev *dev, bool write_reg,
+ 
+ static inline void mt7915_irq_enable(struct mt7915_dev *dev, u32 mask)
+ {
+-	if (READ_ONCE(dev->dma_recovery_failed))
++	if (READ_ONCE(dev->irq_stopping) || READ_ONCE(dev->dma_recovery_failed))
+ 		return;
+ 
+ 	if (dev->hif2)
+diff --git a/mt7915/pci.c b/mt7915/pci.c
+index 467052c..931b6c9 100644
+--- a/mt7915/pci.c
++++ b/mt7915/pci.c
+@@ -104,6 +104,7 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
+ 			    const struct pci_device_id *id)
+ {
+ 	struct mt7915_hif *hif2 = NULL;
++	bool vectors = false;
+ 	struct mt7915_dev *dev;
+ 	struct mt76_dev *mdev;
+ 	int irq;
+@@ -149,6 +150,7 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
+ 			goto free_device;
+ 		}
+ 
++		vectors = true;
+ 		irq = pdev->irq;
+ 	} else if (!mtk_wed_get_rx_capa(&mdev->mmio.wed)) {
+ 		hif2 = mt7915_pci_init_hif2(pdev);
+@@ -177,27 +179,26 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
+ 		ret = devm_request_irq(mdev->dev, dev->hif2->irq,
+ 				       mt7915_irq_handler, IRQF_SHARED,
+ 				       KBUILD_MODNAME "-hif", dev);
+-		if (ret)
++		if (ret) {
++			devm_free_irq(mdev->dev, irq, dev);
+ 			goto free_hif2;
++		}
+ 	}
+ 
++	dev->main_irq = irq;
++	dev->irq_registered = true;
+ 	ret = mt7915_register_device(dev);
+-	if (ret)
+-		goto free_hif2_irq;
++	if (!ret)
++		return 0;
+ 
+-	return 0;
+-
+-free_hif2_irq:
+-	if (dev->hif2)
+-		devm_free_irq(mdev->dev, dev->hif2->irq, dev);
++	mt7915_release_irqs(dev);
+ free_hif2:
+-	if (dev->hif2)
+-		put_device(dev->hif2->dev);
+-	devm_free_irq(mdev->dev, irq, dev);
++	mt7915_put_hif2(dev->hif2);
++	dev->hif2 = NULL;
+ free_wed_or_irq_vector:
+ 	if (mtk_wed_device_active(&mdev->mmio.wed))
+ 		mtk_wed_device_detach(&mdev->mmio.wed);
+-	else
++	if (vectors)
+ 		pci_free_irq_vectors(pdev);
+ free_device:
+ 	mt7915_npu_cleanup(dev);
+@@ -220,11 +221,15 @@ static void mt7915_pci_remove(struct pci_dev *pdev)
+ 	struct mt76_dev *mdev;
+ 	struct mt7915_dev *dev;
+ 	struct mt7915_hif *hif2;
++	bool vectors;
+ 
+ 	mdev = pci_get_drvdata(pdev);
+ 	dev = container_of(mdev, struct mt7915_dev, mt76);
+ 	hif2 = dev->hif2;
++	vectors = !mtk_wed_device_active(&mdev->mmio.wed);
+ 	mt7915_unregister_device(dev);
++	if (vectors)
++		pci_free_irq_vectors(pdev);
+ 	mt7915_put_hif2(hif2);
+ }
+ 
+diff --git a/mt7915/soc.c b/mt7915/soc.c
+index 232fa47..8188da7 100644
+--- a/mt7915/soc.c
++++ b/mt7915/soc.c
+@@ -1267,11 +1267,14 @@ static int mt798x_wmac_probe(struct platform_device *pdev)
+ 
+ 	mt7915_wfsys_reset(dev);
+ 
++	dev->main_irq = irq;
++	dev->irq_registered = true;
+ 	ret = mt7915_register_device(dev);
+-	if (ret)
+-		goto free_irq;
++	if (!ret)
++		return 0;
+ 
+-	return 0;
++	mt7915_release_irqs(dev);
++	goto free_device;
+ 
+ free_irq:
+ 	devm_free_irq(mdev->dev, irq, dev);
