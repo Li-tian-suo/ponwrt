@@ -1,5 +1,9 @@
 # BUGFIX LOG / 修复与接续工作日志
 
+## 2026-12-12 — replay target and verification entry point
+
+Confirmed fresh `master` checkout at `eb5ee32981`. The repository contains candidate patches 150–159 under `tools/ser-review`, but no expanded, pinned mt76/mac80211 source trees are present for an honest full replay. Added `tools/ser-review/replay-candidates.ps1`, which performs ordered `patch --dry-run` checks against a caller-supplied source root, and `docs/DEVELOPMENT_TARGETS.md` to track replay, dependency, recovery, profiler, and board targets. No compile, flash, or hardware result is claimed. The replay target remains open until exact source commit IDs are supplied and the script passes.
+
 更新：2026-12-08。此文件是接续工作的唯一入口；具体代码审计细节见 [docs/enceka-mt7916-lifecycle-audit.md](docs/enceka-mt7916-lifecycle-audit.md)，AN7583 固件来源见 [docs/fiberhome-an7583-npu.md](docs/fiberhome-an7583-npu.md)。
 
 ## 0. 2026-12-08 上游参考路线调整（优先于旧接续计划）
