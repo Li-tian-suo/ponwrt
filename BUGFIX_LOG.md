@@ -211,3 +211,9 @@ de0b157297 刷新 145/146/148 上下文。从 21c0868e 两棵干净树分别用 
 ## 2026-12-12 卸载顺序候选 1cef5c92ca
 
 166 接 165（内核 163）。跟踪主 IRQ 注册与 PCI 向量所有权，解绑共享 IRQ 后排空 tasklet，避免 devres 在 ieee80211_free_hw 后才注销；DMA 禁用、NPU 清理、TX worker 停止及 TX NAPI 删除后，才归还 Token 到 TXWI 缓存。两组 NAPI 已安装后的 probe 失败走 stop_hw。GNU patch -F0 实际应用，8 文件 cmp 一致。ARM64 含 NPU，MT798X_WMAC 开/关两次 mt76.o 和 mt7915e.o 均通过，见本地 source-replay/evidence/{166,stop2cc,166cc}.log。未验证总线静止，WED stop 不提供 drain 确认，硬件超时后卸载、HIF2 独立移除、NAPI 安装前的部分分配回滚仍开放。未改正式链。回退 git revert 1cef5c92ca。
+
+## 2026-12-12 HIF2 和 NAPI 前回滚
+
+cdc09bf532 候选 167 接 166。用原子识别号，释放列表锁后持设备引用并 trylock 重新核验驱动、映射及识别号。建立主 PCI 设备对 HIF2 的 managed device link，避免仅持 device 引用而 devres 已释放。仍需验证供应端先解绑、并发探测、延迟重试及热移除。
+6162029d79 候选 168 接 167。WFDMA enable 前失败时按实际 page_pool 所有权回滚，处理 WED TX-free 预填充，避免按提前赋值的 ndesc 对未安装的 NAPI 做 disable。需分配故障注入以及 WED 访问停止验证，未覆盖全部 DMA 分配生命周期。
+独立树 GNU patch -F0 实际应用后 pci.c、init.c 与编译树 cmp 一致。ARM64 NPU 开启、MT798X_WMAC 开及关两次增量编译链接 mt7915e.o 成功。日志 source-replay/evidence/{167-168,hifcc,poolcc,paircc}.log。未启用、未实测。回退顺序 6162029d79、cdc09bf532。
