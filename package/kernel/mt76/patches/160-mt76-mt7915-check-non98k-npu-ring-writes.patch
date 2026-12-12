@@ -1,6 +1,8 @@
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index ebc28bf..f578659 100644
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -1000,10 +1000,22 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+@@ -985,11 +985,21 @@ int mt7915_npu_start(struct mt7915_dev *dev)
  			if (err)
  				goto ring_error;
  		} else {
@@ -24,3 +26,14 @@
 +			if (err)
 +				goto ring_error;
  		}
+ 	}
+ 
+@@ -1031,7 +1041,7 @@ ring_error:
+ 	/* Shared rings may already be visible to firmware. Do not recycle them. */
+ 	priv->published = true;
+ 	priv->retired = true;
+-	dev_err(dev->mt76.dev, "98K NPU ring setup failed: %d\n", err);
++	dev_err(dev->mt76.dev, "NPU ring setup failed: %d\n", err);
+ 	return err;
+ }
+ 

@@ -9,7 +9,7 @@ forwarding, and does not change the normal successful write path.
 
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -1034,7 +1034,14 @@
+@@ -1034,9 +1034,16 @@
  	lockdep_assert_held(&ppe_lock);
  	airoha_intra_evict(ppe, hash);
 -	err = airoha_ppe_foe_write_entry(ppe, entry, hash, rx_wlan);
@@ -29,6 +29,8 @@ forwarding, and does not change the normal successful write path.
 +	slot->generation++;
 +	slot->intra = NULL;
 +	return 0;
+ }
+ 
 @@ -1191,8 +1198,12 @@
  	hwe.bridge.data = e->data.bridge.data;
  commit:

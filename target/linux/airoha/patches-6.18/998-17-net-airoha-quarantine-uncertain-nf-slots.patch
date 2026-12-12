@@ -15,7 +15,7 @@ successful flows unchanged. Count UDP GC expiry only after successful free.
  };
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -1034,9 +1034,16 @@
+@@ -1034,10 +1034,17 @@
  	lockdep_assert_held(&ppe_lock);
 -	airoha_intra_evict(ppe, hash);
 -	/* Keep ownership for GC when invalidation has not completed. */
@@ -40,7 +40,9 @@ successful flows unchanged. Count UDP GC expiry only after successful free.
 +		slot->intra = NULL;
 +		return err;
 +	}
-@@ -1068,9 +1075,16 @@
+ 
+@@ -1067,11 +1074,18 @@
+ 	    ppe->slots[e->hash].generation == e->slot_gen) {
 -		hwe = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
 -		if (hwe && airoha_ppe_foe_compare_entry(e, hwe)) {
 -			e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
@@ -66,6 +68,7 @@ successful flows unchanged. Count UDP GC expiry only after successful free.
 +		slot->owner = err ? AIROHA_PPE_SLOT_OWNER_UNCERTAIN :
 +				    AIROHA_PPE_SLOT_OWNER_NONE;
 +		slot->generation++;
+ 	}
 @@ -2079,2 +2093,3 @@
  	    slot->owner == AIROHA_PPE_SLOT_OWNER_NF ||
 +	    slot->owner == AIROHA_PPE_SLOT_OWNER_UNCERTAIN ||
