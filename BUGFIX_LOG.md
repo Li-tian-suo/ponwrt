@@ -207,3 +207,7 @@ de0b157297 刷新 145/146/148 上下文。从 21c0868e 两棵干净树分别用 
 ## 2026-12-12 FE completion 候选 a667bc1a42
 
 165 接 163/164，先初始化 completion 后发布 reset 位，98K 第二阶段在途时拒绝复用，终止失败唤醒 FE 并返回错误，超时在重新取得 RTNL 前锁存。GNU patch -F0 后四文件 cmp 一致，ARM64 mt7915e.o 重编成功，见 fe-final.log。Airoha Ethernet C 目录仅找到 FE reset 定义，未证明回调实际触发。unregister 的 token_put 仍先于 dma_cleanup，不能将软件关断等同 DMA 停止；需验证 RTNL/hw_lock、迟到回调和卸载，不启用候选。回退 git revert a667bc1a42。
+
+## 2026-12-12 卸载顺序候选 1cef5c92ca
+
+166 接 165（内核 163）。跟踪主 IRQ 注册与 PCI 向量所有权，解绑共享 IRQ 后排空 tasklet，避免 devres 在 ieee80211_free_hw 后才注销；DMA 禁用、NPU 清理、TX worker 停止及 TX NAPI 删除后，才归还 Token 到 TXWI 缓存。两组 NAPI 已安装后的 probe 失败走 stop_hw。GNU patch -F0 实际应用，8 文件 cmp 一致。ARM64 含 NPU，MT798X_WMAC 开/关两次 mt76.o 和 mt7915e.o 均通过，见本地 source-replay/evidence/{166,stop2cc,166cc}.log。未验证总线静止，WED stop 不提供 drain 确认，硬件超时后卸载、HIF2 独立移除、NAPI 安装前的部分分配回滚仍开放。未改正式链。回退 git revert 1cef5c92ca。
