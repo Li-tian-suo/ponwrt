@@ -7,6 +7,8 @@ on:
       - '.github/workflows/zhaodie-full.yml'
       - 'configs/zhaodie-full.config'
       - 'scripts/zhaodie-build-check.py'
+      - 'scripts/zhaodie-kmod-preflight.py'
+      - 'ci/zhaodie/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,7 +34,7 @@ jobs:
           git diff --exit-code b65715754c1b58782f5d672073d17aadecd96d0b HEAD -- target package include toolchain tools feeds.conf.default
           git rev-parse HEAD > build-report/source.sha
           test -f target/linux/airoha/dts/an7581-fiberhome-hg5585f-ct.dts
-          python3 -m py_compile scripts/zhaodie-build-check.py
+          python3 -m py_compile scripts/zhaodie-build-check.py scripts/zhaodie-kmod-preflight.py
       - name: Free disk space and install prerequisites
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -52,22 +54,23 @@ jobs:
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           df -h
-      - name: Cache downloads
-        uses: actions/cache@v4
+      - name: Restore downloads
+        id: dl-cache
+        uses: actions/cache/restore@v4
         with:
           path: dl
-          key: zhaodie-ct-dl-v2
+          key: zhaodie-ct-dl-${{ hashFiles('ci/zhaodie/feeds.lock', 'configs/zhaodie-full.config') }}
+          restore-keys: zhaodie-ct-dl-
       - name: Install feeds and pinned applications
         run: |
           set -euo pipefail
-          cp feeds.conf.default feeds.conf
-          cat >> feeds.conf <<'EOF'
-          src-git-full istore https://github.com/istoreos/istore.git^a97ace34f2da358a015b094d326bba2697697f2e
-          src-git-full pwdeps https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^21737c8705fee0f8deaf95acc024fce5038b68cd
-          src-git-full passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git^4c8de81e885adbf8c081549a7569fe7081a42c43
-          src-git-full openclash https://github.com/vernesong/OpenClash.git^e553e82e01c697aefbe1555261a503f425e00ccd
-          EOF
+          cp ci/zhaodie/feeds.lock feeds.conf
           ./scripts/feeds update -a 2>&1 | tee build-report/feed-update.log
+          # Apply only known feed fixes; do not modify the Enceka driver tree.
+          test "$(git -C feeds/packages rev-parse HEAD)" = aac448d2694378962936c3f2b5cb5b45b68f489f
+          patch -d feeds/packages -p1 --batch --forward < ci/zhaodie/001-pfring-cross-config.patch
+          mkdir -p feeds/packages/libs/libpfring/patches
+          cp ci/zhaodie/002-pfring-sockaddr-618.patch feeds/packages/libs/libpfring/patches/999-ponwrt-sockaddr-618.patch
           # Install preferred feeds first. feeds install -f does not replace an
           # already installed non-core source package from another feed.
           {
@@ -101,10 +104,17 @@ jobs:
           fi
           ./scripts/diffconfig.sh > build-report/config.diff
           python3 scripts/zhaodie-build-check.py check-config
+          python3 scripts/zhaodie-kmod-preflight.py
       - name: Download and check sources
         run: |
           set -euo pipefail
           make download -j8 V=s 2>&1 | tee build-report/download.log
+      - name: Save verified downloads before compile
+        if: steps.dl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: dl
+          key: ${{ steps.dl-cache.outputs.cache-primary-key }}
       - name: Preflight host tools and toolchain
         run: |
           set -euo pipefail
@@ -129,10 +139,29 @@ jobs:
           find build_dir -type f -name mt7915e.ko -size +0c -print > build-report/mt7915-module.txt
           test -s build-report/mt7915-module.txt
           echo WIRELESS_COMPILE_PASS > build-report/wireless-preflight.result
-      - name: Build CT firmware and all selected kmods
+      - name: Preflight known PF_RING ABI failure
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" package/feeds/packages/libpfring/compile V=s 2>&1 | tee build-report/pfring-preflight.log
+          find build_dir -type f -name pf_ring.ko -size +0c -print > build-report/pfring-module.txt
+          test -s build-report/pfring-module.txt
+      - name: Preflight compile every selected kmod source
+        run: |
+          set -euo pipefail
+          mapfile -t targets < build-report/kmod-compile-targets.txt
+          test "${#targets[@]}" -gt 1
+          make -j"$(nproc)" "${targets[@]}" V=s 2>&1 | tee build-report/kmod-preflight.log
+          echo KMOD_COMPILE_PASS > build-report/kmod-preflight.result
+      - name: Build remaining userspace packages
+        run: |
+          set -euo pipefail
+          test -s build-report/kmod-preflight.result
+          make -j"$(nproc)" package/compile V=s 2>&1 | tee build-report/userspace-preflight.log
+      - name: Assemble CT firmware and package indexes
         run: |
           set -euo pipefail
           test -s build-report/wireless-preflight.result
+          test -s build-report/kmod-preflight.result
           make -j"$(nproc)" V=s 2>&1 | tee build-report/build.log
       - name: Check firmware manifest and kmod outputs
         run: |

@@ -1,0 +1,17 @@
+Subject: PF_RING 9.4.0: account for sockaddr_unsized backport to Linux 6.18.57
+
+The 6.18 stable tree used by PonWRT already has the new proto_ops.bind
+signature. Match the actual callback ABI, rather than disabling compiler
+type checking. This is a feed-local adaptation for this fixed kernel.
+
+--- a/kernel/pf_ring.c
++++ b/kernel/pf_ring.c
+@@ -5847,7 +5847,7 @@
+ /* ************************************* */
+ 
+ /* Bind to a device */
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,19,0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,18,57)
+ static int ring_bind(struct socket *sock, struct sockaddr_unsized *sa, int addr_len)
+ #else
+ static int ring_bind(struct socket *sock, struct sockaddr *sa, int addr_len)

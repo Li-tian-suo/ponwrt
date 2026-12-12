@@ -1,0 +1,11 @@
+src-git-full packages https://github.com/immortalwrt/packages.git^aac448d2694378962936c3f2b5cb5b45b68f489f
+src-git-full luci https://github.com/immortalwrt/luci.git^f510ed8fb75c05df11f00b660bf8a45364b56ac6
+src-git-full routing https://github.com/openwrt/routing.git^ea8633da9c461a9bdc62a0323439d31180762e03
+src-git-full telephony https://github.com/openwrt/telephony.git^06feffc2c154993f555b43756ef7db6dd7e58225
+src-git-full video https://github.com/openwrt/video.git^4616bdc1e5f811e98240ccae387970dcd1f39f8e
+src-git-full pon_drivers https://github.com/pbs05/openwrt-pon-drivers.git^47ad31349807099cf84c8ca9fb1a3f10120ef9ee
+src-git-full pon_userspace https://github.com/pbs05/openwrt-pon-userspace.git^a903fcc80f4b89f9b9e59a02d3ba1fc5550819a5
+src-git-full istore https://github.com/istoreos/istore.git^a97ace34f2da358a015b094d326bba2697697f2e
+src-git-full pwdeps https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^21737c8705fee0f8deaf95acc024fce5038b68cd
+src-git-full passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git^4c8de81e885adbf8c081549a7569fe7081a42c43
+src-git-full openclash https://github.com/vernesong/OpenClash.git^e553e82e01c697aefbe1555261a503f425e00ccd

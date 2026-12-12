@@ -1,0 +1,13 @@
+--- a/libs/libpfring/Makefile
++++ b/libs/libpfring/Makefile
+@@ -28,6 +28,10 @@
+ CONFIGURE_PATH:=userland
+ MAKE_PATH:=userland/lib
+ 
++# The host CPU cannot select target AArch64 architecture optimizations.
++CONFIGURE_ARGS += --disable-archopt
++
++
+ define Package/libpfring
+   SECTION:=libs
+   CATEGORY:=Libraries
