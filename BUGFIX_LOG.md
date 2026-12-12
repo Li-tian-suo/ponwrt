@@ -203,3 +203,7 @@ de0b157297 刷新 145/146/148 上下文。从 21c0868e 两棵干净树分别用 
 ## 2026-12-12 WED 超时传播候选 4fb40dea95
 
 163 应用于 Linux 平台 999 之后，给 mtk_wed_ops 追加 checked 回调，原 void 调用保留。检查已有 WED busy/reset、WDMA RX、TX FIFO 和 early init 等待结果。164 应用于 mt76 候选 162 之后，98K WED 失败时锁存 uncertain，禁止继续回收。两树独立应用后 cmp 一致，ARM64 Airoha built-in.a、mt76.o、mt7915e.o（含 NPU）重编通过，见本地 evidence/wedcc.log、checkedcc.log。仅候选，需要同步重编所有 WED 使用者，不可混用旧模块。未验证原 FIFO 阈值、FE 等待者超时、卸载时 DMA 所有权及硬件恢复。不启用即回退，仓库撤销用 git revert 4fb40dea95。
+
+## 2026-12-12 FE completion 候选 a667bc1a42
+
+165 接 163/164，先初始化 completion 后发布 reset 位，98K 第二阶段在途时拒绝复用，终止失败唤醒 FE 并返回错误，超时在重新取得 RTNL 前锁存。GNU patch -F0 后四文件 cmp 一致，ARM64 mt7915e.o 重编成功，见 fe-final.log。Airoha Ethernet C 目录仅找到 FE reset 定义，未证明回调实际触发。unregister 的 token_put 仍先于 dma_cleanup，不能将软件关断等同 DMA 停止；需验证 RTNL/hw_lock、迟到回调和卸载，不启用候选。回退 git revert a667bc1a42。
