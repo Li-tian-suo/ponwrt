@@ -1,0 +1,47 @@
+Subject: [PATCH CANDIDATE] mt7915: unwind RX page pools before NAPI installation
+
+After 166-167. Only for failure before WFDMA enable, while normal NAPI teardown is invalid. Check the pool, not just ndesc. Validate WED TX-free buffer lifetime under allocation fault injection.
+
+diff --git a/mt7915/init.c b/mt7915/init.c
+index 3bd6851..c1f73bb 100644
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -1289,6 +1289,30 @@ static void mt7915_unregister_ext_phy(struct mt7915_dev *dev)
+ 	ieee80211_free_hw(mphy->hw);
+ }
+ 
++/* The queue allocator creates page pools before mt76_init_queues()
++ * installs NAPI. WED TX-free setup can already have posted buffers.
++ */
++static void mt7915_unwind_rx_pools(struct mt7915_dev *dev)
++{
++	struct mt76_dev *mdev = &dev->mt76;
++	int i;
++
++	if (mtk_wed_device_active(&mdev->mmio.wed))
++		mtk_wed_device_stop(&mdev->mmio.wed);
++
++	mt76_for_each_q_rx(mdev, i) {
++		struct mt76_queue *q = &mdev->q_rx[i];
++
++		/* ndesc is assigned before descriptor and entry allocation. */
++		if (!q->page_pool)
++			continue;
++		if (q->queued)
++			mt76_queue_rx_cleanup(dev, q);
++		page_pool_destroy(q->page_pool);
++		q->page_pool = NULL;
++	}
++}
++
+ static void mt7915_stop_hardware(struct mt7915_dev *dev)
+ {
+ 	int i;
+@@ -1345,6 +1369,7 @@ int mt7915_register_device(struct mt7915_dev *dev)
+ 		/* DMA enable and firmware setup can fail after NAPI is live. */
+ 		if (dev->dma_napi_ready)
+ 			goto stop_hw;
++		mt7915_unwind_rx_pools(dev);
+ 		goto free_phy2;
+ 	}
+ 
