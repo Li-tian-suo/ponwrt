@@ -200,9 +200,28 @@ jobs:
         run: make download -j"$(nproc)"
 
       - name: Build an7581
+        id: build_an7581
         run: |
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
+
+      # Port the failure diagnostics from debug/release-verbose (491f682).
+      - name: Print build failure diagnostics
+        if: ${{ failure() && steps.build_an7581.outcome == 'failure' }}
+        shell: bash
+        run: |
+          if [[ ! -d logs ]]; then
+            echo "No OpenWrt package logs directory was generated."
+            exit 0
+          fi
+          echo "=== Non-empty build logs (up to 40, most recent first) ==="
+          while IFS= read -r -d '' entry; do
+            file="${entry#* }"
+            printf '\n--- %s ---\n' "$file"
+            tail -n 40 -- "$file" || true
+          done < <(find logs -type f -name '*.txt' -size +0c -printf '%T@ %p\0' | sort -z -nr | head -z -n 40)
+          echo "=== Package selection / dependency errors ==="
+          grep -rniE --include='*.txt' 'no such package|unable to select|cannot satisfy|unsatisfied|conflict' logs/ | head -n 30 || true
 
       - name: Validate and organize firmware
         run: |
