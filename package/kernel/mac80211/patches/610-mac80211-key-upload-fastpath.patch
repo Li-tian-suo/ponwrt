@@ -1,0 +1,99 @@
+From: Codex <codex@localhost>
+Subject: [PATCH] mac80211: invalidate fast paths until keys are uploaded
+
+Adapt candidate 157 to local backports 7.2 and existing intra-BSS hooks.
+Revalidate fast RX after every key replacement, clear hardware-upload state
+on re-enable, and reject 802.3 or fast-xmit frames until key upload completes.
+
+---diff --git a/net/mac80211/key.c b/net/mac80211/key.c
+index f45e792..d5a291f 100644
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -538,11 +538,7 @@ static int ieee80211_key_replace(struct ieee80211_sub_if_data *sdata,
+ 		} else {
+ 			rcu_assign_pointer(link_sta->gtk[idx], new);
+ 		}
+-		/* Only needed for transition from no key -> key.
+-		 * Still triggers unnecessary when using Extended Key ID
+-		 * and installing the second key ID the first time.
+-		 */
+-		if (new && !old)
++		if (new)
+ 			ieee80211_check_fast_rx(sta);
+ 	} else {
+ 		defunikey = old &&
+@@ -990,10 +986,14 @@ void ieee80211_reenable_keys(struct ieee80211_sub_if_data *sdata)
+ 
+ 	if (ieee80211_sdata_running(sdata)) {
+ 		list_for_each_entry(key, &sdata->key_list, list) {
+-			if (!(key->flags & KEY_FLAG_TAINTED))
++			if (!(key->flags & KEY_FLAG_TAINTED)) {
++				/* A reset removes every key from hardware. */
++				key->flags &= ~KEY_FLAG_UPLOADED_TO_HARDWARE;
+ 				increment_tailroom_need_count(sdata);
++			}
+ 			ieee80211_key_enable_hw_accel(key);
+ 		}
++		ieee80211_check_fast_rx_iface(sdata);
+ 	}
+ }
+ 
+diff --git a/net/mac80211/rx.c b/net/mac80211/rx.c
+index 1de58f7..b418f3d 100644
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -4832,6 +4832,12 @@ void ieee80211_check_fast_rx(struct sta_info *sta)
+ 		goto clear;
+ 
+ 	rcu_read_lock();
++	for (i = 0; i < ARRAY_SIZE(sta->ptk); i++) {
++		key = rcu_dereference(sta->ptk[i]);
++		if (key && !(key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE))
++			goto clear_rcu;
++	}
++
+ 	key = rcu_dereference(sta->ptk[sta->ptk_idx]);
+ 	if (!key)
+ 		key = rcu_dereference(sdata->default_unicast_key);
+@@ -5793,4 +5799,4 @@ void ieee80211_rx_irqsafe(struct ieee80211_hw *hw, struct sk_buff *skb)
+ 	skb_queue_tail(&local->skb_queue, skb);
+ 	tasklet_schedule(&local->tasklet);
+ }
+-EXPORT_SYMBOL(ieee80211_rx_irqsafe);
++EXPORT_SYMBOL(ieee80211_rx_irqsafe);
+\ No newline at end of file
+diff --git a/net/mac80211/tx.c b/net/mac80211/tx.c
+index ba6757b..323af4b 100644
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -620,8 +620,11 @@ ieee80211_select_key_8023(struct ieee80211_tx_data *tx)
+ 	if (unlikely(tx->key->flags & KEY_FLAG_TAINTED))
+ 		return TX_DROP;
+ 
+-	if (tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)
+-		info->control.hw_key = &tx->key->conf;
++	if (unlikely(tx->key->flags & KEY_FLAG_TAINTED) ||
++	    unlikely(!(tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
++		return TX_DROP;
++
++	info->control.hw_key = &tx->key->conf;
+ 
+ 	return TX_CONTINUE;
+ }
+@@ -3761,6 +3764,10 @@ ieee80211_xmit_fast_finish(struct ieee80211_sub_if_data *sdata,
+ 	struct ieee80211_hdr *hdr = (void *)skb->data;
+ 	u8 tid = IEEE80211_NUM_TIDS;
+ 
++	/* Fast xmit cannot fall back to software crypto. */
++	if (unlikely(key && !(key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
++		return TX_DROP;
++
+ 	if (!ieee80211_hw_check(&tx->local->hw, HAS_RATE_CONTROL) &&
+ 	    ieee80211_tx_h_rate_ctrl(tx) != TX_CONTINUE)
+ 		return TX_DROP;
+@@ -6971,3 +6978,4 @@ int ieee80211_probe_mesh_link(struct wiphy *wiphy, struct net_device *dev,
+ 
+ 	return 0;
+ }
++\n
+\ No newline at end of file
