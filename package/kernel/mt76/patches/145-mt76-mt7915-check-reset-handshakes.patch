@@ -4,32 +4,25 @@ Do not flush intra-BSS state for a reset work invocation without a reset
 request. On 98K, require RESET_DONE, RECOVERY_DONE and NORMAL_STATE before
 resuming queues; route timeouts through existing failure containment.
 
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 09103fd..2cdcaa1 100644
 --- a/mt7915/mac.c
 +++ b/mt7915/mac.c
-@@ -1535,12 +1535,12 @@
+@@ -1535,12 +1535,12 @@ void mt7915_mac_reset_work(struct work_struct *work)
  	dev = container_of(work, struct mt7915_dev, reset_work);
  	if (READ_ONCE(dev->dma_recovery_failed))
  		return;
 -	mt7915_intra_flush(dev);
--	ext_phy = dev->mt76.phys[MT_BAND1];
--	phy2 = ext_phy ? ext_phy->priv : NULL;
--
--	/* chip full reset */
--	if (dev->recovery.restart) {
-+	ext_phy = dev->mt76.phys[MT_BAND1];
-+	phy2 = ext_phy ? ext_phy->priv : NULL;
-+
-+	/* chip full reset */
-+	if (dev->recovery.restart) {
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+ 
+ 	/* chip full reset */
+ 	if (dev->recovery.restart) {
 +		mt7915_intra_flush(dev);
  		/* disable WA/WM WDT */
  		mt76_clear(dev, MT_WFDMA0_MCU_HOST_INT_ENA,
  			   MT_MCU_CMD_WDT_MASK);
-@@ -1566,11 +1566,12 @@
- 		return;
- 	}
- 
- 	/* chip partial reset */
+@@ -1570,6 +1570,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
  	if (!(READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA))
  		return;
  
@@ -37,17 +30,11 @@ resuming queues; route timeouts through existing failure containment.
  	ieee80211_stop_queues(mt76_hw(dev));
  	if (ext_phy)
  		ieee80211_stop_queues(ext_phy->hw);
- 
-@@ -1604,12 +1605,23 @@
- 		mt76_connac2_tx_token_put(&dev->mt76);
+@@ -1605,11 +1606,22 @@ void mt7915_mac_reset_work(struct work_struct *work)
  		idr_init(&dev->mt76.token);
  
  		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
 -		mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
--	}
--
--	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
--	mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
 +		if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE) &&
 +		    mt7915_npu_is_98k(dev)) {
 +			ret = -ETIMEDOUT;
@@ -56,9 +43,10 @@ resuming queues; route timeouts through existing failure containment.
 +	} else if (mt7915_npu_is_98k(dev)) {
 +		ret = -ETIMEDOUT;
 +		goto dma_failed;
-+	}
-+
-+	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+ 	}
+ 
+ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+-	mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
 +	if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE) &&
 +	    mt7915_npu_is_98k(dev)) {
 +		ret = -ETIMEDOUT;
