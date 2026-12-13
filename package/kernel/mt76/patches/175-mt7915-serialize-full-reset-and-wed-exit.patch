@@ -1,0 +1,185 @@
+Subject: [PATCH] mt7915: claim full reset under lock and abort WED wait on shutdown
+
+Split from PonWRT candidates 165 and 172. Keep FE handshake changes
+separate. Revert with the corresponding candidate context updates.
+
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index 1d033b8..ee42112 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -260,7 +260,7 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
+ 	int err;
+ 
+ 	if (!reset && test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state) &&
+-	    !(mt7915_npu_is_98k(dev) && dev->recovery.hw_full_reset)) {
++	    !(mt7915_npu_is_98k(dev) && READ_ONCE(dev->recovery.hw_full_reset))) {
+ 		err = mt7915_npu_start(dev);
+ 		if (err)
+ 			return err;
+diff --git a/mt7915/init.c b/mt7915/init.c
+index ad6ca73..c267347 100644
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -1307,6 +1307,8 @@ static void mt7915_set_hw_init_done(struct mt7915_dev *dev, bool done)
+ {
+ 	spin_lock_bh(&dev->mt76.lock);
+ 	dev->recovery.hw_init_done = done;
++	if (!done && test_bit(MT76_STATE_WED_RESET, &dev->mphy.state))
++		complete(&dev->mt76.mmio.wed_reset);
+ 	spin_unlock_bh(&dev->mt76.lock);
+ }
+ 
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 9b32352..a786676 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1309,9 +1309,13 @@ static void mt7915_dma_recovery_fail(struct mt7915_dev *dev, int err)
+ {
+ 	int i;
+ 
++	spin_lock_bh(&dev->mt76.lock);
+ 	/* Leave the parked task alive until final worker teardown. */
+ 	set_bit(MT76_WORKER_RETIRED, &dev->mt76.tx_worker.state);
+ 	WRITE_ONCE(dev->dma_recovery_failed, true);
++	if (test_bit(MT76_STATE_WED_RESET, &dev->mphy.state))
++		complete(&dev->mt76.mmio.wed_reset);
++	spin_unlock_bh(&dev->mt76.lock);
+ 	mt7915_npu_stop(dev);
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+ 		mtk_wed_device_stop(&dev->mt76.mmio.wed);
+@@ -1502,8 +1506,6 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+ 
+-	dev->recovery.hw_full_reset = true;
+-
+ 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
+ 	wake_up(&dev->mt76.mcu.wait);
+ 	ieee80211_stop_queues(mt76_hw(dev));
+@@ -1544,7 +1546,10 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+ 
+ 	i = mt76_wcid_alloc(dev->mt76.wcid_mask, MT7915_WTBL_STA);
+ 	dev->mt76.global_wcid.idx = i;
+-	dev->recovery.hw_full_reset = false;
++	spin_lock_bh(&dev->mt76.lock);
++	WRITE_ONCE(dev->recovery.state, MT_MCU_CMD_NORMAL_STATE);
++	WRITE_ONCE(dev->recovery.hw_full_reset, false);
++	spin_unlock_bh(&dev->mt76.lock);
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+@@ -1563,6 +1568,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 	struct mt7915_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt7915_dev *dev;
++	bool restart;
+ 	int i, ret;
+ 
+ 	dev = container_of(work, struct mt7915_dev, reset_work);
+@@ -1571,8 +1577,21 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+ 
+-	/* chip full reset */
+-	if (dev->recovery.restart) {
++	/* Consume only this request. A later MCU timeout can requeue
++	 * reset_work while mac80211 is restarting the interfaces.
++	 */
++	spin_lock_bh(&dev->mt76.lock);
++	if (!dev->recovery.hw_init_done) {
++		spin_unlock_bh(&dev->mt76.lock);
++		return;
++	}
++	restart = dev->recovery.restart;
++	if (restart) {
++		dev->recovery.restart = false;
++		WRITE_ONCE(dev->recovery.hw_full_reset, true);
++	}
++	spin_unlock_bh(&dev->mt76.lock);
++	if (restart) {
+ 		mt7915_intra_flush(dev);
+ 		/* disable WA/WM WDT */
+ 		mt76_clear(dev, MT_WFDMA0_MCU_HOST_INT_ENA,
+@@ -1594,8 +1613,6 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 		/* enable WA/WM WDT */
+ 		mt76_set(dev, MT_WFDMA0_MCU_HOST_INT_ENA, MT_MCU_CMD_WDT_MASK);
+ 
+-		dev->recovery.state = MT_MCU_CMD_NORMAL_STATE;
+-		dev->recovery.restart = false;
+ 		return;
+ 	}
+ 
+diff --git a/mt7915/mcu.c b/mt7915/mcu.c
+index 9a2ddfd..355203b 100644
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -172,6 +172,7 @@ mt7915_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 
+ 		spin_lock_bh(&dev->mt76.lock);
+ 		if (dev->recovery.hw_init_done &&
++		    !READ_ONCE(dev->recovery.hw_full_reset) &&
+ 		    !READ_ONCE(dev->dma_recovery_failed) &&
+ 		    !test_and_set_bit(MT76_MCU_RESET, &dev->mphy.state)) {
+ 			dev->recovery.restart = true;
+diff --git a/mt7915/mmio.c b/mt7915/mmio.c
+index 9592a70..4102c73 100644
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -609,18 +609,29 @@ static int mt7915_mmio_wed_reset(struct mtk_wed_device *wed)
+ 
+ 	ASSERT_RTNL();
+ 
+-	if (READ_ONCE(dev->dma_recovery_failed) ||
+-	    READ_ONCE(dev->wed_reset_uncertain))
++	spin_lock_bh(&mdev->lock);
++	if (!dev->recovery.hw_init_done ||
++	    READ_ONCE(dev->dma_recovery_failed) ||
++	    READ_ONCE(dev->wed_reset_uncertain)) {
++		spin_unlock_bh(&mdev->lock);
+ 		return -ESHUTDOWN;
++	}
+ 
+-	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state))
++	if (dev->recovery.restart ||
++	    READ_ONCE(dev->recovery.hw_full_reset) ||
++	    test_bit(MT76_RESET, &mphy->state) ||
++	    test_bit(MT76_MCU_RESET, &mphy->state) ||
++	    test_bit(MT76_STATE_WED_RESET, &mphy->state)) {
++		spin_unlock_bh(&mdev->lock);
+ 		return -EBUSY;
++	}
+ 
+ 	if (mt7915_npu_is_98k(dev)) {
+-		/* FE may have completed a previous, already finished reset. */
+ 		reinit_completion(&mdev->mmio.wed_reset);
+ 		reinit_completion(&mdev->mmio.wed_reset_complete);
+ 	}
++	set_bit(MT76_STATE_WED_RESET, &mphy->state);
++	spin_unlock_bh(&mdev->lock);
+ 	mt7915_intra_flush(dev);
+ 	ret = mt7915_mcu_set_ser(dev, SER_RECOVER, SER_SET_RECOVER_L1,
+ 				 mphy->band_idx);
+@@ -629,15 +640,23 @@ static int mt7915_mmio_wed_reset(struct mtk_wed_device *wed)
+ 
+ 	rtnl_unlock();
+ 	if (!wait_for_completion_timeout(&mdev->mmio.wed_reset, 20 * HZ)) {
++		/* RTNL reacquisition can block while the worker advances. */
++		if (mt7915_npu_is_98k(dev))
++			WRITE_ONCE(dev->wed_reset_uncertain, true);
+ 		dev_err(mdev->dev, "wed reset timeout\n");
+ 		ret = -ETIMEDOUT;
+ 	}
+ 	rtnl_lock();
+ out:
++	spin_lock_bh(&mdev->lock);
++	if (!ret && (!dev->recovery.hw_init_done ||
++		     READ_ONCE(dev->dma_recovery_failed)))
++		ret = -ESHUTDOWN;
+ 	/* A late completion has no transaction ID; do not reuse it on 98K. */
+ 	if (ret && mt7915_npu_is_98k(dev))
+ 		WRITE_ONCE(dev->wed_reset_uncertain, true);
+ 	clear_bit(MT76_STATE_WED_RESET, &mphy->state);
++	spin_unlock_bh(&mdev->lock);
+ 
+ 	return ret;
+ }

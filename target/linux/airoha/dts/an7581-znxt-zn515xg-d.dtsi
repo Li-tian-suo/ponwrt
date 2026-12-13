@@ -91,6 +91,8 @@
 	pinctrl-0 = <&pcie0_rst_pins>;
 
 	pcie@0,0 {
+		#address-cells = <3>;
+		#size-cells = <2>;
 		reg = <0x0000 0 0 0 0>;
 
 		wifi@0,0 {
@@ -111,6 +113,8 @@
 	pinctrl-0 = <&pcie1_rst_pins>;
 
 	pcie@0,0 {
+		#address-cells = <3>;
+		#size-cells = <2>;
 		reg = <0x0000 0 0 0 0>;
 
 		wifi@0,0 {
@@ -119,6 +123,9 @@
 			mediatek,eeprom-merge-otp;
 			airoha,npu = <&npu>;
 			airoha,eth = <&eth>;
+
+			#address-cells = <1>;
+			#size-cells = <0>;
 
 			band@0 {
 				reg = <0>;

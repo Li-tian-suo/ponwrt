@@ -1,0 +1,43 @@
+Subject: [PATCH] mt7915: drain shared rate-control work on late probe failures
+
+Both PHYs can schedule rc_work. Drain the secondary path and prevent
+new work before final teardown on Linux 6.18.
+
+diff --git a/mt7915/init.c b/mt7915/init.c
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -804,6 +804,8 @@ mt7915_register_ext_phy(struct mt7915_dev *dev, struct mt7915_phy *phy)
+ 	return 0;
+ 
+ unreg:
++	/* Drain users of this PHY before unregistering it. */
++	disable_work_sync(&dev->rc_work);
+ 	mt76_unregister_phy(mphy);
+ 	return ret;
+ }
+@@ -1376,6 +1378,7 @@ unreg_ext_phy:
+ 	cancel_work_sync(&dev->init_work);
+ 	cancel_work_sync(&dev->dump_work);
+ 	cancel_work_sync(&dev->reset_work);
++	disable_work_sync(&dev->rc_work);
+ 	if (phy2) {
+ 		mt7915_unregister_ext_phy(dev);
+ 		phy2 = NULL;
+@@ -1383,6 +1386,8 @@ unreg_ext_phy:
+ unreg_thermal:
+ 	mt7915_unregister_thermal(&dev->phy);
+ unreg_dev:
++	/* Nested disables are safe on this terminal failure path. */
++	disable_work_sync(&dev->rc_work);
+ 	mt76_unregister_device(&dev->mt76);
+ stop_hw:
+ 	mt7915_stop_hardware(dev);
+@@ -1398,7 +1403,7 @@ void mt7915_unregister_device(struct mt7915_dev *dev)
+ 	cancel_work_sync(&dev->init_work);
+ 	cancel_work_sync(&dev->dump_work);
+ 	cancel_work_sync(&dev->reset_work);
+-	cancel_work_sync(&dev->rc_work);
++	disable_work_sync(&dev->rc_work);
+ 	mt7915_unregister_ext_phy(dev);
+ 	mt7915_coredump_unregister(dev);
+ 	mt7915_unregister_thermal(&dev->phy);
