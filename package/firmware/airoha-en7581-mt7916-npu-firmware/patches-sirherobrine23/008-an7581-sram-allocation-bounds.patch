@@ -1,0 +1,85 @@
+diff --git a/npu_sram.c b/npu_sram.c
+--- a/npu_sram.c
++++ b/npu_sram.c
+@@ -42,65 +42,79 @@
+ 	u8 align;
+ 	u8 pad;
+ 	u32 size;
+ };
+ 
+ static u32 sram_buf_alloc_impl(u16 addr_type, u32 size_class)
+ {
+ 	u32 i;
+ 	u16 *entry;
+ 	u8 *base;
+ 	u32 offset;
+ 
+-	hw_mutex_lock(sram_buf_mutex);
++	if (hw_mutex_lock(sram_buf_mutex))
++		return SRAM_ERROR_ADDR;
+ 
+-	if (sram_alloc_offset >= SRAM_SIZE && sram_alloc_count >= SRAM_MAX_ENTRIES) {
++	/* Validate metadata before walking the allocation table. */
++	if (sram_alloc_offset > SRAM_SIZE || sram_alloc_count > SRAM_MAX_ENTRIES) {
+ 		hw_mutex_unlock(sram_buf_mutex);
+ 		npu_printf("sram is over the max!!current para:AddrType=%d,idx=%d,tmp_restore_index=%d\n",
+ 			   addr_type, sram_alloc_offset, sram_alloc_count);
+ 		return SRAM_ERROR_ADDR;
+ 	}
+ 
+ 	/* check if already allocated */
+ 	if (sram_alloc_count > 0) {
+ 		for (i = 0; i < sram_alloc_count; i++) {
+ 			if (sram_alloc_table[i * 4] == addr_type) {
+ 				u32 existing = *(u32_alias *)&sram_alloc_table[i * 4 + 2];
+ 
+ 				npu_printf("already exist!!AddrType=%d,npu_init_sram_addr=%x\n",
+ 					   addr_type, existing);
+ 				hw_mutex_unlock(sram_buf_mutex);
+ 				return existing;
+ 			}
+ 		}
+ 	}
+ 
++	/* Reuse is allowed at capacity; a new entry must fit both limits. */
++	if (!size_class || sram_alloc_count >= SRAM_MAX_ENTRIES ||
++	    sram_alloc_offset >= SRAM_SIZE) {
++		hw_mutex_unlock(sram_buf_mutex);
++		return SRAM_ERROR_ADDR;
++	}
+ 	/* bump-allocate with alignment */
+ 	offset = sram_alloc_offset;
+ 	base = (u8 *)SRAM_BASE;
+ 	if (offset != 0) {
+ 		base += offset;
+ 		/* align to 16 or 32 bytes depending on type */
+ 		if ((u32)base & 0x1F)
+ 			base = (u8 *)(((u32)base + 0x1F) & ~0x1F);
+ 		if ((u32)base > SRAM_END) {
+ 			npu_printf("alloc fail!!current para:AddrType=%d,idx=%x,tmp_restore_index=%d,npu_init_sram_addr=%x\n",
+ 				   addr_type, sram_alloc_offset, sram_alloc_count, (u32)base);
+ 			hw_mutex_unlock(sram_buf_mutex);
+ 			return SRAM_ERROR_ADDR;
+ 		}
+ 	} else {
+ 		base = (u8 *)SRAM_BASE;
+ 	}
+ 
++	/* Check the aligned extent, not just the first address. */
++	offset = (u32)base - SRAM_BASE;
++	if (offset >= SRAM_SIZE || size_class > SRAM_SIZE - offset) {
++		hw_mutex_unlock(sram_buf_mutex);
++		return SRAM_ERROR_ADDR;
++	}
+ 	/* record entry */
+ 	entry = &sram_alloc_table[sram_alloc_count * 4];
+ 	entry[0] = addr_type;
+ 	*(u32_alias *)(entry + 2) = (u32)base;
+ 	sram_alloc_offset = (u32)base - SRAM_BASE + size_class;
+ 	sram_alloc_count++;
+ 	NDBG_CNT(NC_SRAM_ALLOCS);
+ 	NDBG_SET(NC_SRAM_USED, sram_alloc_offset);
+ 	NDBG_TRACE(NDBG_SRAM, addr_type, (u32)base, size_class);
+ 
+ 	hw_mutex_unlock(sram_buf_mutex);
+ 	return (u32)base;

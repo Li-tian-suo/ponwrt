@@ -1,0 +1,63 @@
+diff --git a/npu_wifi_ba.c b/npu_wifi_ba.c
+--- a/npu_wifi_ba.c
++++ b/npu_wifi_ba.c
+@@ -105,8 +105,15 @@
+ 		return ret;
+ 	}
+ 
+-	size = (pkt_len - hdr) & 0xFFFF;
+-	tx_len = (size - 2) & 0xFFFF;
++#ifdef AN7581
++	/* Reject underflow before the 16-bit length conversion. */
++	if (pkt_len > 4096 || hdr >= pkt_len || pkt_len - hdr <= 2) {
++		buf_id_free(0, band, buf_id);
++		return -1;
++	}
++#endif
++	size = (pkt_len - hdr) & 0xFFFF;
++	tx_len = (size - 2) & 0xFFFF;
+ 
+ 	if ((wifi_debug_flags & 4) && band <= 1)
+ 		wifi_u64_add((u32 *)((band ? counter_base_5g :
+diff --git a/npu_tdma.c b/npu_tdma.c
+--- a/npu_tdma.c
++++ b/npu_tdma.c
+@@ -685,14 +685,30 @@
+ int __attribute__((noinline)) tdma_tx_submit(u32 token, u32 pkt_len,
+ 					     u32 buf_addr, u32 band)
+ {
+-	u32 base = (band != 0) ? tdma_tx_ring1_base : tdma_tx_ring0_base;
+-	u32 sw_idx = tdma_tx_sw_idx[band];
+-	u32 retries = 5;
+-	u32 hw_idx, free_slots, next;
+-	volatile u32 *desc;
+-
+-	if (base == 0)
+-		return -1;
++	u32 base = (band != 0) ? tdma_tx_ring1_base : tdma_tx_ring0_base;
++	u32 sw_idx;
++	u32 retries = 5;
++	u32 hw_idx, free_slots, next;
++	volatile u32 *desc;
++#ifdef WIFI_KITE
++	u32 start, off, write_len;
++
++	/* Validate the source extent, including Ethernet minimum padding,
++	 * before touching packet memory or publishing a TDMA descriptor.
++	 */
++	if (band > 1 || token >= BUFID_POOL_ENTRIES || !pkt_len)
++		return -1;
++	start = wifi_pkt_va(token);
++	if (buf_addr < start)
++		return -1;
++	off = buf_addr - start;
++	write_len = pkt_len < 60 ? 60 : pkt_len;
++	if (off >= 4096 || write_len > 4096 - off)
++		return -1;
++#endif
++	sw_idx = tdma_tx_sw_idx[band];
++	if (base == 0)
++		return -1;
+ 	while (1) {
+ 		hw_idx = REG32(TDMA_TX_RING0_DMA_IDX + 16 * band);
+ 		free_slots = (sw_idx < hw_idx) ? (hw_idx - sw_idx - 1)

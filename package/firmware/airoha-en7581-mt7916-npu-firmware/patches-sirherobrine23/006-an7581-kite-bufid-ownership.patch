@@ -1,0 +1,151 @@
+diff --git a/npu_tdma.c b/npu_tdma.c
+--- a/npu_tdma.c
++++ b/npu_tdma.c
+@@ -35,24 +35,28 @@
+ /* ================================================================
+  * TDMA / Buffer Manager initialization
+  * ================================================================ */
+ 
+ /* Buffer manager state (software free-list path) */
+ static u32 buf_mgr_alloc_cfg;
+ static u32 buf_mgr_alloc_idx;
+ static u32 buf_mgr_free_cfg;
+ static u32 buf_mgr_free_idx;
+ static u32 buf_mgr_id_base;
+ static u16 buf_mgr_alloc_widx;
+ static u16 buf_mgr_free_widx;
++#if defined(WIFI_KITE) && !defined(HAS_BME)
++/* One bit per outstanding software-pool ID. */
++static u32 buf_mgr_inflight[(BUFID_POOL_ENTRIES + 31) / 32];
++#endif
+ 
+ /* TDMA descriptor ring state */
+ #ifdef HAS_WIFI
+ static u32 tdma_tx_ring0_base;
+ static u32 tdma_tx_ring1_base;
+ #ifdef HAS_BME
+ static u32 tdma_tx_ring0_cnt;
+ static u32 tdma_tx_ring1_cnt;
+ #endif
+ #endif
+ 
+ /* TDMA TX ring per-band state */
+@@ -899,58 +903,108 @@
+ void buf_mgr_init(void)
+ {
+ 	u16 *pool;
+ 	u32 i;
+ 
+ 	buf_mgr_alloc_cfg = 28;
+ 	buf_mgr_alloc_idx = 0;
+ 	buf_mgr_free_cfg = 29;
+ 	buf_mgr_free_idx = 0;
+ 
+ 	pool = (u16 *)sram_buf_alloc(138);
+ 	buf_mgr_id_base = (u32)pool;
++#if defined(WIFI_KITE) && !defined(HAS_BME)
++	npu_memset(buf_mgr_inflight, 0, sizeof(buf_mgr_inflight));
++#endif
++	if (!pool)
++		return;
+ 
+ 	for (i = 0; i < 5600; i++)
+ 		pool[i] = (u16)i;
+ 
+ 	buf_mgr_alloc_widx = 0;
+ 	buf_mgr_free_widx = 0;
+ }
+ 
+ #if defined(WIFI_KITE) && !defined(HAS_BME)
+ /* one rx id from the pool, -1 when it is empty (the ring keeps one
+  * slot free), counted as the other id pools count */
++static void buf_mgr_restore_irq(u32 flags)
++{
++	if (flags & 8u)
++		__asm__ __volatile__("csrsi mstatus, 8" ::: "memory");
++}
++
+ s32 buf_mgr_alloc(void)
+ {
+ 	u16 next;
+-	s32 id;
++	s32 id = -1;
++	u32 flags, mask;
+ 
+-	hw_mutex_lock(&buf_mgr_alloc_cfg);
+-	next = (buf_mgr_alloc_widx + 1 == 5600) ? 0 : buf_mgr_alloc_widx + 1;
++	if (!buf_mgr_id_base)
++		return -1;
++	__asm__ __volatile__("csrrc %0, mstatus, %1"
++			     : "=r"(flags) : "r"(8u) : "memory");
++	if (hw_mutex_lock(&buf_mgr_alloc_cfg))
++		goto restore;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	next = (buf_mgr_alloc_widx + 1 == BUFID_POOL_ENTRIES) ?
++		0 : buf_mgr_alloc_widx + 1;
+ 	if (next == buf_mgr_free_widx) {
+ 		if ((wifi_debug_flags & 4) && counter_base_tri)
+ 			(*(u32 *)(counter_base_tri + 0x20))++;
+-		hw_mutex_unlock(&buf_mgr_alloc_cfg);
+-		return -1;
++		goto unlock;
+ 	}
+-	if ((wifi_debug_flags & 4) && counter_base_tri)
+-		(*(u32 *)(counter_base_tri + 0x1C))++;
+ 	id = *(volatile s16 *)(buf_mgr_id_base + 2 * (u32)buf_mgr_alloc_widx);
+ 	buf_mgr_alloc_widx = next;
++	if (id < 0 || (u32)id >= BUFID_POOL_ENTRIES) {
++		id = -1;
++		goto unlock;
++	}
++	mask = 1u << ((u32)id & 31);
++	if (buf_mgr_inflight[(u32)id >> 5] & mask) {
++		id = -1;
++		goto unlock;
++	}
++	buf_mgr_inflight[(u32)id >> 5] |= mask;
++	if ((wifi_debug_flags & 4) && counter_base_tri)
++		(*(u32 *)(counter_base_tri + 0x1C))++;
++unlock:
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	hw_mutex_unlock(&buf_mgr_alloc_cfg);
++restore:
++	buf_mgr_restore_irq(flags);
+ 	return id;
+ }
+ 
+ /* several harts free: read the write index only under the mutex */
+ void buf_mgr_free(u32 buf_id)
+ {
+ 	u16 widx;
++	u32 flags, mask;
+ 
+-	hw_mutex_lock(&buf_mgr_free_cfg);
++	if (!buf_mgr_id_base || buf_id >= BUFID_POOL_ENTRIES)
++		return;
++	__asm__ __volatile__("csrrc %0, mstatus, %1"
++			     : "=r"(flags) : "r"(8u) : "memory");
++	/* Allocation and return share one lock and one ownership bitmap. */
++	if (hw_mutex_lock(&buf_mgr_alloc_cfg))
++		goto restore;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	widx = buf_mgr_free_widx;
++	mask = 1u << (buf_id & 31);
++	if (!(buf_mgr_inflight[buf_id >> 5] & mask) ||
++	    widx == buf_mgr_alloc_widx)
++		goto unlock;
+ 	*(volatile u16 *)(buf_mgr_id_base + 2 * (u32)widx) = (u16)buf_id;
++	buf_mgr_inflight[buf_id >> 5] &= ~mask;
+ 	if ((wifi_debug_flags & 4) && counter_base_tri)
+ 		(*(u32 *)(counter_base_tri + 0x18))++;
+-	buf_mgr_free_widx = (widx + 1 == 5600) ? 0 : widx + 1;
+-	hw_mutex_unlock(&buf_mgr_free_cfg);
++	buf_mgr_free_widx = (widx + 1 == BUFID_POOL_ENTRIES) ? 0 : widx + 1;
++unlock:
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	hw_mutex_unlock(&buf_mgr_alloc_cfg);
++restore:
++	/* Failed acquisition retains ownership; never guess at the ring. */
++	buf_mgr_restore_irq(flags);
+ }
+ #endif

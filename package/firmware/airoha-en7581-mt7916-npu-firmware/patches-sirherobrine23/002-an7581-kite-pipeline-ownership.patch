@@ -1,0 +1,37 @@
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -772,8 +772,12 @@
+ 		}
+ 		return;
+ 	}
+-	*(volatile u16 *)(slot + 1) = len;
+-	*slot = old;
++	/* Empty ID is the consumer's release; acquire before reuse. */
++	__asm__ __volatile__("fence r, rw" ::: "memory");
++	*(volatile u16 *)(slot + 1) = len;
++	/* Publish length before the ready ID. */
++	__asm__ __volatile__("fence rw, w" ::: "memory");
++	*slot = old;
+ 	wifi_pipeline_widx = (wifi_pipeline_widx + 1 == KITE_PIPE_ENTRIES) ?
+ 			     0 : wifi_pipeline_widx + 1;
+ #endif
+@@ -852,10 +856,14 @@
+ 		id = (s32)*slot;
+ 		if (id == -1)
+ 			continue;
+-		len = *(volatile u16 *)(slot + 1);
+-		ridx = (ridx + 1 == KITE_PIPE_ENTRIES) ? 0 : ridx + 1;
+-		*slot = (u32)-1;
+-		*(volatile u16 *)(slot + 1) = 0;
++		/* Ready ID is the producer's release; acquire before length. */
++		__asm__ __volatile__("fence r, rw" ::: "memory");
++		len = *(volatile u16 *)(slot + 1);
++		ridx = (ridx + 1 == KITE_PIPE_ENTRIES) ? 0 : ridx + 1;
++		/* Never touch the slot after publishing the empty ID. */
++		*(volatile u16 *)(slot + 1) = 0;
++		__asm__ __volatile__("fence rw, w" ::: "memory");
++		*slot = (u32)-1;
+ 
+ 		r = kite_classify(id, len, 1);
+ 		/* back to the buffer manager */

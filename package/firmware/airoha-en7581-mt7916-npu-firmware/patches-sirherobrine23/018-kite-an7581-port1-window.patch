@@ -1,0 +1,55 @@
+diff --git a/npu_wifi_init.c b/npu_wifi_init.c
+index 4e0423e..007e87b 100644
+--- a/npu_wifi_init.c
++++ b/npu_wifi_init.c
+@@ -187,6 +187,17 @@ void wifi_pcie_desc_alloc(void)
+ #define KITE_DESC_BAND_OFF	0x6020
+ #endif
+ 
++/* On AN7581 MT7916 the port-1 inbound window belongs to the
++ * second PCIe MAC. Keep the legacy SCU mapping on other SoCs.
++ */
++#if defined(AN7581) && defined(MT7916)
++#define KITE_PORT1_BASE		PCIE1_WIN_BASE
++#define KITE_PORT1_END		PCIE1_WIN_END
++#else
++#define KITE_PORT1_BASE		PCIE0_WIN_BASE
++#define KITE_PORT1_END		PCIE0_WIN_END
++#endif
++
+ /* the window beside PCIE0_WIN: MAC space on AN758x, SCU on AN7552 */
+ #ifdef AN7552
+ #define KITE_WIN1_BASE		PCIE1_WIN_BASE
+@@ -286,8 +297,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
+ 
+ 	switch (wifi_pcie_port_type) {
+ 	case 1:
+-		REG32(PCIE0_WIN_BASE) = desc_type1 & 0x1FFFFFFF;
+-		REG32(PCIE0_WIN_END) = bar_5g & 0x1FFFFFFF;
++		REG32(KITE_PORT1_BASE) = desc_type1 & 0x1FFFFFFF;
++		REG32(KITE_PORT1_END) = bar_5g & 0x1FFFFFFF;
+ 		break;
+ 	case 0:
+ 		REG32(KITE_WIN1_BASE) = desc_type1 & 0x1FFFFFFF;
+@@ -297,8 +308,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
+ 		goto alloc_2g;
+ 	case 2:
+ 		if (band != 0) {
+-			REG32(PCIE0_WIN_BASE) = desc_type1 & 0x1FFFFFFF;
+-			REG32(PCIE0_WIN_END) = bar_2g & 0x1FFFFFFF;
++			REG32(KITE_PORT1_BASE) = desc_type1 & 0x1FFFFFFF;
++			REG32(KITE_PORT1_END) = bar_2g & 0x1FFFFFFF;
+ 			goto alloc_5g;
+ 		}
+ 		REG32(KITE_WIN1_BASE) = desc_type2 & 0x1FFFFFFF;
+@@ -306,8 +317,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
+ 		goto alloc_2g;
+ 	case 3:
+ 		if (band == 0) {
+-			REG32(PCIE0_WIN_BASE) = desc_type2 & 0x1FFFFFFF;
+-			REG32(PCIE0_WIN_END) = bar_5g & 0x1FFFFFFF;
++			REG32(KITE_PORT1_BASE) = desc_type2 & 0x1FFFFFFF;
++			REG32(KITE_PORT1_END) = bar_5g & 0x1FFFFFFF;
+ 			goto alloc_2g;
+ 		}
+ 		REG32(KITE_WIN1_BASE) = desc_type1 & 0x1FFFFFFF;

@@ -203,7 +203,7 @@ define Device/fiberhome_hg5585f-ct
   $(call Device/fiberhome_hg5585f-common)
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CT
-  DEVICE_DTS := an7581-fiberhome-hg5585f-ct
+  DEVICE_DTS := an7581-fiberhome-hg5585f-ct$(if $(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),-kite)
   DEVICE_PACKAGES += kmod-phy-maxlinear
   SUPPORTED_DEVICES += fiberhome,hg5585f-ct-usb-sfp
   $(call Device/fiberhome_hg5585f-images)
@@ -214,7 +214,7 @@ define Device/fiberhome_hg5585f-cu
   $(call Device/fiberhome_hg5585f-common)
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CU
-  DEVICE_DTS := an7581-fiberhome-hg5585f-cu
+  DEVICE_DTS := an7581-fiberhome-hg5585f-cu$(if $(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),-kite)
   SUPPORTED_DEVICES += fiberhome,hg5585f-cu-usb-sfp
   $(call Device/fiberhome_hg5585f-images)
 endef
@@ -224,7 +224,7 @@ define Device/fiberhome_hg5585f-ct-usb-sfp
   $(call Device/fiberhome_hg5585f-common)
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CT-USB-SFP
-  DEVICE_DTS := an7581-fiberhome-hg5585f-ct-usb-sfp
+  DEVICE_DTS := an7581-fiberhome-hg5585f-ct-usb-sfp$(if $(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),-kite)
   DEVICE_PACKAGES += kmod-phy-maxlinear
   SUPPORTED_DEVICES += fiberhome,hg5585f-ct
   $(call Device/fiberhome_hg5585f-images)
@@ -235,7 +235,7 @@ define Device/fiberhome_hg5585f-cu-usb-sfp
   $(call Device/fiberhome_hg5585f-common)
   DEVICE_MODEL := HG5585F
   DEVICE_VARIANT := CU-USB-SFP
-  DEVICE_DTS := an7581-fiberhome-hg5585f-cu-usb-sfp
+  DEVICE_DTS := an7581-fiberhome-hg5585f-cu-usb-sfp$(if $(CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23),-kite)
   SUPPORTED_DEVICES += fiberhome,hg5585f-cu
   $(call Device/fiberhome_hg5585f-images)
 endef

@@ -1,0 +1,77 @@
+diff --git a/npu_internal.h b/npu_internal.h
+index 5b17f46..dad9730 100644
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -793,6 +793,9 @@ enum {
+ 	NC_KITE_HOST_DMA_TIMEOUT, NC_KITE_HOST_DMA_POISON_DROP,
+ 	NC_KITE_RX_FRAME_2G, NC_KITE_RX_FRAME_5G,
+ 	NC_KITE_RX_KICK_2G, NC_KITE_RX_KICK_5G,
++	/* Preserve slots 50..91 for the later queue diagnostics. */
++	NC_KITE_INIT_2G = 92, NC_KITE_INIT_5G,
++	NC_KITE_PROGRESS_2G, NC_KITE_PROGRESS_5G,
+ 	NC_MAX = 96,
+ };
+ 
+diff --git a/npu_wifi_init.c b/npu_wifi_init.c
+index 4e0423e..8691efb 100644
+--- a/npu_wifi_init.c
++++ b/npu_wifi_init.c
+@@ -74,11 +74,13 @@ static int wifi_init_rxd(u32 ring_size, u32 band)
+ 		rxd_5g_flush_tick = KITE_TICK;
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		rxd_5g_init_done = 1;
++		NDBG_SET(NC_KITE_INIT_5G, 1);
+ 	} else {
+ 		rxd_2g_cpu_idx = 0;
+ 		rxd_2g_flush_tick = KITE_TICK;
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		rxd_2g_init_done = 1;
++		NDBG_SET(NC_KITE_INIT_2G, 1);
+ 	}
+ 	return 0;
+ 
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+index 0dde2b8..02143fd 100644
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -583,6 +583,20 @@ out:
+  * Rx rings
+  * ================================================================ */
+ 
++/* One writer per band after model selection. Record the furthest
++ * stage reached since boot, never a DMA address or packet contents.
++ * Avoid writes to the shared debug block in the idle poll loop.
++ */
++static NPU_INLINE void kite_rx_progress(u32 band, u8 stage)
++{
++	static u8 seen[2];
++
++	if (seen[band] < stage) {
++		seen[band] = stage;
++		NDBG_SET(NC_KITE_PROGRESS_2G + band, stage);
++	}
++}
++
+ /* walk the descriptors of one frame; 0 when it is not complete */
+ static NPU_INLINE u32 kite_rx_frame(u32 ring, u32 *ridx, u32 *len, u32 band)
+ {
+@@ -590,16 +604,19 @@ static NPU_INLINE u32 kite_rx_frame(u32 ring, u32 *ridx, u32 *len, u32 band)
+ 	int invalid = 0;
+ 
+ 	*len = 0;
++	kite_rx_progress(band, 1);
+ 	if (!ring || idx > KITE_RX_RING_LAST)
+ 		return 0;
+ 	while (1) {
+ 		n++;
+ 		desc = ring + idx * 16;
+ 		w1 = *(volatile u32 *)(desc + 4);
++		kite_rx_progress(band, 2);
+ 		if (!(w1 & 0x80000000))
+ 			return 0;
+ 		/* DMA DONE is the producer's ownership publication. */
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		kite_rx_progress(band, 3);
+ 		wifi_cnt_inc(band, 8);
+ 		frag = (w1 >> 16) & 0x3FFF;
+ 		if (!frag || frag > KITE_RX_BUF_LEN)
