@@ -86,7 +86,19 @@ jobs:
           cp .config delivery/config.buildinfo
           cp "$src/SHA256SUMS" delivery/npu-firmware.sha256
           cp "$tmp/meta.json" delivery/sysupgrade-metadata.json
-          { cc --version; riscv64-unknown-elf-gcc --version; find staging_dir/toolchain-* -name '*-gcc' -type f | sort | head -n1 | xargs -r -I{} {} --version; } > delivery/toolchain.txt
+          # Capture optional toolchain metadata without blocking verified images.
+          {
+            cc --version
+            riscv64-unknown-elf-gcc --version
+            reported=0
+            for cross_gcc in staging_dir/toolchain-aarch64_*/bin/aarch64-*-gcc; do
+              [[ -x "$cross_gcc" ]] || continue
+              if "$cross_gcc" --version; then reported=1; break; fi
+            done
+            if [[ $reported != 1 ]]; then
+              echo "AArch64 cross compiler version not available in staging_dir; image checks passed above."
+            fi
+          } > delivery/toolchain.txt
           (cd delivery; sha256sum *.itb > SHA256SUMS.txt; sha256sum -c SHA256SUMS.txt)
       - name: Upload verified test firmware
         uses: actions/upload-artifact@v4
