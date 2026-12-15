@@ -1,0 +1,51 @@
+Subject: [PATCH] net: airoha: reject VLAN metadata and shorten intra GC lock holds
+
+The direct intra-BSS template does not encode skb VLAN metadata. Do not
+learn tagged packets as untagged flows. Bound GC lock scope to one bucket
+at a time, with no flow pointers retained across unlock. Check stopping
+under lock on each bucket and before requeue so deinit can cancel safely.
+Keep synchronous station/BSS flush and existing hardware tuple matching.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -9,4 +9,6 @@
+ #include <linux/airoha-eth.h>
+-#include <linux/ip.h>
+-#include <linux/jhash.h>
++#include <linux/if_vlan.h>
++#include <linux/ip.h>
++#include <linux/jhash.h>
++#include <linux/sched.h>
+ #include <linux/seq_file.h>
+@@ -1610,2 +1612,6 @@
++	/* The tuple and forwarding template do not encode an accelerated VLAN tag. */
++	if (skb_vlan_tag_present(skb))
++		return false;
++
+ 	memset(packet, 0, sizeof(*packet));
+ 	eth = skb_header_pointer(skb, 0, sizeof(ethbuf), &ethbuf);
+@@ -2130,6 +2136,10 @@
+ 	unsigned int bucket, dir;
+ 
+-	spin_lock_bh(&ppe_lock);
+-	for (bucket = 0; bucket < ARRAY_SIZE(ppe->intra_flows); bucket++) {
++	for (bucket = 0; bucket < ARRAY_SIZE(ppe->intra_flows); bucket++) {
++		spin_lock_bh(&ppe_lock);
++		if (ppe->intra_stopping) {
++			spin_unlock_bh(&ppe_lock);
++			return;
++		}
+ 		hlist_for_each_entry_safe(flow, next, &ppe->intra_flows[bucket], node) {
+ 			unsigned long active = flow->last_jiffies;
+@@ -2210,6 +2220,10 @@
+ 		}
+-	}
++		spin_unlock_bh(&ppe_lock);
++		cond_resched();
++	}
++
++	spin_lock_bh(&ppe_lock);
+ 	if (!ppe->intra_stopping)
+ 		schedule_delayed_work(&ppe->intra_gc, 2 * HZ);
+ 	spin_unlock_bh(&ppe_lock);
+ }
