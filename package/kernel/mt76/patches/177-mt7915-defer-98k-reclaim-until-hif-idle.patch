@@ -1,0 +1,116 @@
+Subject: [PATCH] mt7915: delay 98K token and queue reclaim until HIF idle
+
+Derived from PonWRT candidate 162. Preserve mappings on FE uncertainty
+or HIF timeout. This does not provide a WED hardware drain guarantee.
+Revert before 176 and restore the archived candidate for comparison.
+
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index 5171402..85446e8 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -650,20 +650,10 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
+ 	return mt7915_dma_enable(dev, false);
+ }
+ 
+-int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
++static void mt7915_reclaim_queues(struct mt7915_dev *dev)
+ {
+ 	struct mt76_phy *mphy_ext = dev->mt76.phys[MT_BAND1];
+-	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+-	int i, err;
+-
+-	if (mt7915_npu_active(dev)) {
+-		err = mt7915_npu_stop(dev);
+-		if (err || !mt7915_npu_is_98k(dev))
+-			return err ? err : -EOPNOTSUPP;
+-	}
+-
+-	if (mt7915_npu_is_98k(dev) && mtk_wed_device_active(wed))
+-		mtk_wed_device_stop(wed);
++	int i;
+ 
+ 	/* clean up hw queues */
+ 	for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++) {
+@@ -677,6 +667,26 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 
+ 	mt76_for_each_q_rx(&dev->mt76, i)
+ 		mt76_queue_rx_cleanup(dev, &dev->mt76.q_rx[i]);
++}
++
++int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
++{
++	struct mt76_phy *mphy_ext = dev->mt76.phys[MT_BAND1];
++	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
++	bool is_98k = mt7915_npu_is_98k(dev);
++	int i, err;
++
++	if (mt7915_npu_active(dev)) {
++		err = mt7915_npu_stop(dev);
++		if (err || !is_98k)
++			return err ? err : -EOPNOTSUPP;
++	}
++
++	if (is_98k && mtk_wed_device_active(wed))
++		mtk_wed_device_stop(wed);
++
++	if (!is_98k)
++		mt7915_reclaim_queues(dev);
+ 
+ 	/* reset wfsys */
+ 	if (force)
+@@ -712,6 +722,25 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 		return err;
+ 	}
+ 
++	/* Both recovery paths still have NAPI and the TX worker disabled.
++	 * Keep mappings intact if the host interface did not go idle.
++	 */
++	if (is_98k) {
++		if (READ_ONCE(dev->wed_reset_uncertain))
++			return -ESHUTDOWN;
++		if (!mt76_poll(dev, MT_WFDMA_EXT_CSR_HIF_MISC,
++			       MT_WFDMA_EXT_CSR_HIF_MISC_BUSY, 0, 1000)) {
++			dev_err(dev->mt76.dev, "98K: HIF busy, retaining DMA mappings\n");
++			return -ETIMEDOUT;
++		}
++		if (READ_ONCE(dev->wed_reset_uncertain))
++			return -ESHUTDOWN;
++
++		mt7915_reclaim_queues(dev);
++		mt76_connac2_tx_token_put(&dev->mt76);
++		idr_init(&dev->mt76.token);
++	}
++
+ 	/* reset hw queues */
+ 	for (i = 0; i < __MT_TXQ_MAX; i++) {
+ 		mt76_dma_reset_tx_queue(&dev->mt76, dev->mphy.q_tx[i]);
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index a786676..e5f07c5 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1379,8 +1379,10 @@ mt7915_mac_restart(struct mt7915_dev *dev, bool run_main, bool run_ext,
+ 	napi_disable(&dev->mt76.tx_napi);
+ 
+ 	/* token reinit */
+-	mt76_connac2_tx_token_put(&dev->mt76);
+-	idr_init(&dev->mt76.token);
++	if (!mt7915_npu_is_98k(dev)) {
++		mt76_connac2_tx_token_put(&dev->mt76);
++		idr_init(&dev->mt76.token);
++	}
+ 
+ 	ret = mt7915_dma_reset(dev, true);
+ 	if (ret && mt7915_npu_is_98k(dev)) {
+@@ -1652,8 +1654,10 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 		if (ret && mt7915_npu_is_98k(dev))
+ 			goto dma_failed;
+ 
+-		mt76_connac2_tx_token_put(&dev->mt76);
+-		idr_init(&dev->mt76.token);
++		if (!mt7915_npu_is_98k(dev)) {
++			mt76_connac2_tx_token_put(&dev->mt76);
++			idr_init(&dev->mt76.token);
++		}
+ 
+ 		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+ 		if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE) &&

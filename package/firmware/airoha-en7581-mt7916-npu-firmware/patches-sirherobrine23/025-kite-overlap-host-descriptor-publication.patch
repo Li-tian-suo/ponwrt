@@ -1,0 +1,78 @@
+--- a/npu_hostadpt.c
++++ b/npu_hostadpt.c
+@@ -70,6 +70,28 @@
+ static u8 host_copy_poisoned;
+ #define HOST_COPY_POLL_LIMIT 100000u
+ 
++/* Only core 3 touches this state. Hold one completed descriptor,
++ * never a source buffer or an outstanding transfer, across calls.
++ */
++static u8 kite_pi_active;
++static struct {
++	volatile u32 *desc;
++	u32 ctrl, meta, info;
++} kite_done;
++
++static inline void kite_publish_done(void)
++{
++	volatile u32 *d = kite_done.desc;
++
++	if (!d)
++		return;
++	d[2] = kite_done.info;
++	d[1] = kite_done.meta;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	d[0] = kite_done.ctrl;
++	kite_done.desc = 0;
++}
++
+ static int kite_host_copy(u32 src, u32 dst, u32 len)
+ {
+ 	u32 i;
+@@ -99,6 +121,11 @@
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	NDBG_CNT(NC_KITE_HOST_DMA_SUBMIT);
+ 	REG32(DMA_COPY_CTRL(3)) = (len << 16) | 0x23;
++	/* Overlap the previous completion with this copy. */
++	if (kite_pi_active) {
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		kite_publish_done();
++	}
+ 	for (i = 0; i < HOST_COPY_POLL_LIMIT; i++) {
+ 		if (REG32(DMA_COPY_STATUS) & 8) {
+ 			__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+@@ -144,6 +171,17 @@
+ 
+ 		if (ret)
+ 			return ret;
++		if (kite_pi_active) {
++			kite_done.info = info;
++			kite_done.meta = (u32)wcid | ((amsdu & 0x1F) << 16) |
++					 ((u32)(fwd_type & 0x3F) << 26);
++			kite_done.ctrl = 1u | ((u32)orig_len << 1) |
++					 ((u32)pkt_len << 15) | ((u32)(is_last & 1) << 29);
++			kite_done.desc = d;
++			if ((wifi_debug_flags & 4) && counter_base_tri)
++				(*(u32 *)(counter_base_tri + 0x38))++;
++			return 0;
++		}
+ 	}
+ #else
+ 	bridge_dma_copy(3, buf_addr, d[3], dma_len);
+@@ -165,7 +203,7 @@
+ /* Core 3 is the sole writer. Scope the cached cursor to one piNode
+  * burst. Fragments and band 0 run outside this interval. */
+ static u32 kite_pi_next;
+-static u8 kite_pi_active, kite_pi_dirty;
++static u8 kite_pi_dirty;
+ 
+ void kite_pi_begin(void)
+ {
+@@ -176,6 +214,7 @@
+ void kite_pi_end(void)
+ {
+ 	if (kite_pi_dirty) {
++		kite_publish_done();
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		REG32(HOSTADPT_RX_DMA_IDX(1)) = kite_pi_next;
+ 	}

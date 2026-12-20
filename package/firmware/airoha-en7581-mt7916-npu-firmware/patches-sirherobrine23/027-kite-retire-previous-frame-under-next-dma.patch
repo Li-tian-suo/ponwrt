@@ -1,0 +1,82 @@
+--- a/npu_hostadpt.c
++++ b/npu_hostadpt.c
+@@ -115,7 +115,7 @@
+ 	return HOST_RING_DMA_UNCERTAIN;
+ }
+ 
+-static int kite_finish_pending(void)
++static int kite_wait_pending(void)
+ {
+ 	if (!kite_done.desc)
+ 		return 0;
+@@ -127,21 +127,28 @@
+ 		NDBG_CNT(NC_KITE_PI_FAILED_5G);
+ 		return -1;
+ 	}
+-	kite_publish_done();
+-	buf_mgr_host_return(kite_source_id);
+ 	return 0;
+ }
+ 
++/* The completed source remains pinned until its descriptor is published.
++ * The in-flight copy has a different ID and host slot. */
++static inline void kite_retire_done(void)
++{
++	if (kite_done.desc) {
++		kite_publish_done();
++		buf_mgr_host_return(kite_source_id);
++	}
++}
++
+ static int kite_host_copy(u32 src, u32 dst, u32 len)
+ {
+ 	u32 i;
+ 
+-	/* The next source, guard slot and destination are all known.
+-	 * A previous timeout did not submit this new source. */
+-	if (kite_pi_active && kite_finish_pending())
+-		return -1;
+ 	if (host_copy_poisoned || !src || !dst || !len ||
+ 	    len > HOSTADPT_BUFFER_LEN)
++		return -1;
++	/* Never overwrite channel 3 before its previous completion. */
++	if (kite_pi_active && kite_wait_pending())
+ 		return -1;
+ 	/* A single readback after clearing a stale completion is not
+ 	 * sufficient evidence for permanent quarantine.
+@@ -157,6 +164,9 @@
+ 		if (i == HOST_COPY_POLL_LIMIT) {
+ 			NDBG_CNT(NC_KITE_HOST_DMA_CLEAR_FAIL);
+ 			host_copy_poisoned = 1;
++			/* The previous copy completed, only the clear failed. */
++			if (kite_pi_active)
++				kite_retire_done();
+ 			return -1;
+ 		}
+ 	}
+@@ -165,7 +175,14 @@
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	NDBG_CNT(NC_KITE_HOST_DMA_SUBMIT);
+ 	REG32(DMA_COPY_CTRL(3)) = (len << 16) | 0x23;
+-	return kite_pi_active ? 0 : kite_wait_copy();
++	if (!kite_pi_active)
++		return kite_wait_copy();
++
++	/* Hide descriptor publication and ID recycling under the new DMA.
++	 * The caller installs the new metadata after we retire the old. */
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	kite_retire_done();
++	return 0;
+ }
+ #endif
+ 
+@@ -242,7 +259,8 @@
+ void kite_pi_end(void)
+ {
+ 	if (kite_pi_dirty) {
+-		kite_finish_pending();
++		if (!kite_wait_pending())
++			kite_retire_done();
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		REG32(HOSTADPT_RX_DMA_IDX(1)) = kite_pi_next;
+ 	}

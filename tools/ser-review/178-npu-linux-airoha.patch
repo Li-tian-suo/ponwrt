@@ -1,0 +1,124 @@
+Subject: [PATCH CANDIDATE] net: airoha: validate mailbox sizes and propagate transport failures
+
+After 170. Validate probe ordering and failed transport on both SoCs before promotion.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_npu.c b/drivers/net/ethernet/airoha/airoha_npu.c
+index 78f0c63..3c5aa75 100644
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -179,7 +179,7 @@ static int __airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
+ 	u32 val, offset = 0;
+ 	int ret;
+ 
+-	if (len > AIROHA_NPU_MBOX_SIZE)
++	if (!data || len <= 0 || len > AIROHA_NPU_MBOX_SIZE)
+ 		return -EINVAL;
+ 
+ 	if (reply && reply_len > len)
+@@ -204,17 +204,28 @@ static int __airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
+ 	memcpy(core->buf, data, len);
+ 	dma_wmb();
+ 
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(0) + offset, core->addr);
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(1) + offset, len);
++	ret = regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(0) + offset, core->addr);
++	if (ret)
++		goto unlock;
++	ret = regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(1) + offset, len);
++	if (ret)
++		goto unlock;
+ 	val = FIELD_PREP(MBOX_MSG_FUNC_ID, func_id) | MBOX_MSG_WAIT_RSP;
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(3) + offset, val);
+-	regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, &val);
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, val + 1);
++	ret = regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(3) + offset, val);
++	if (ret)
++		goto unlock;
++	ret = regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, &val);
++	if (ret)
++		goto unlock;
++	ret = regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, val + 1);
++	if (ret)
++		goto check_completion;
+ 
+ 	ret = regmap_read_poll_timeout_atomic(npu->regmap,
+ 					      REG_CR_MBQ0_CTRL(3) + offset,
+ 					      val, (val & MBOX_MSG_DONE),
+ 					      100, AIROHA_NPU_MBOX_TIMEOUT_US);
++check_completion:
+ 	/* Without a completed transaction, reusing the buffer is unsafe. */
+ 	if (ret && npu->mt7916_rx_only)
+ 		npu->mailbox_faulted = true;
+@@ -228,6 +239,7 @@ static int __airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
+ 		memcpy(reply, core->buf + len - reply_len, reply_len);
+ 	}
+ 
++unlock:
+ 	spin_unlock_bh(&core->lock);
+ 
+ 	if (ret == -ETIMEDOUT)
+@@ -356,7 +368,10 @@ static void airoha_npu_wdt_work(struct work_struct *work)
+ 		return;
+ 
+ 	c = core - &npu->cores[0];
+-	regmap_bulk_read(npu->regmap, REG_PC_DBG(c), val, ARRAY_SIZE(val));
++	if (regmap_bulk_read(npu->regmap, REG_PC_DBG(c), val, ARRAY_SIZE(val))) {
++		vfree(dump);
++		return;
++	}
+ 	snprintf(dump, NPU_DUMP_SIZE, "PC: %08x SP: %08x LR: %08x\n",
+ 		 val[0], val[1], val[2]);
+ 
+@@ -515,6 +530,11 @@ static int airoha_npu_wlan_msg_send(struct airoha_npu *npu, int ifindex,
+ 	struct wlan_mbox_data *wlan_data;
+ 	int err, len;
+ 
++	if (ifindex < 0 || ifindex > 0xf || data_len < 0 ||
++	    data_len > AIROHA_NPU_MBOX_SIZE - sizeof(*wlan_data) ||
++	    (data_len && !data))
++		return -EINVAL;
++
+ 	len = sizeof(*wlan_data) + data_len;
+ 	wlan_data = kzalloc(len, gfp);
+ 	if (!wlan_data)
+@@ -523,7 +543,8 @@ static int airoha_npu_wlan_msg_send(struct airoha_npu *npu, int ifindex,
+ 	wlan_data->ifindex = ifindex;
+ 	wlan_data->func_type = NPU_OP_SET;
+ 	wlan_data->func_id = func_id;
+-	memcpy(wlan_data->d, data, data_len);
++	if (data_len)
++		memcpy(wlan_data->d, data, data_len);
+ 
+ 	err = airoha_npu_send_msg(npu, NPU_FUNC_WIFI, wlan_data, len);
+ 	kfree(wlan_data);
+@@ -542,6 +563,11 @@ static int airoha_npu_wlan_msg_get(struct airoha_npu *npu, int ifindex,
+ 	    func_id == WLAN_FUNC_GET_WAIT_NPU_VERSION)
+ 		return -EOPNOTSUPP;
+ 
++	if (ifindex < 0 || ifindex > 0xf || data_len < 0 ||
++	    data_len > AIROHA_NPU_MBOX_SIZE - sizeof(*wlan_data) ||
++	    (data_len && !data))
++		return -EINVAL;
++
+ 	len = sizeof(*wlan_data) + data_len;
+ 	wlan_data = kzalloc(len, gfp);
+ 	if (!wlan_data)
+@@ -653,7 +679,8 @@ static u32 airoha_npu_wlan_irq_status_get(struct airoha_npu *npu, int q)
+ {
+ 	u32 val;
+ 
+-	regmap_read(npu->regmap, REG_IRQ_STATUS, &val);
++	if (regmap_read(npu->regmap, REG_IRQ_STATUS, &val))
++		return 0;
+ 	return val;
+ }
+ 
+@@ -694,7 +721,7 @@ struct airoha_npu *airoha_npu_get(struct device *dev)
+ 
+ 	npu = platform_get_drvdata(pdev);
+ 	if (!npu) {
+-		npu = ERR_PTR(-ENODEV);
++		npu = ERR_PTR(-EPROBE_DEFER);
+ 		goto error_module_put;
+ 	}
+ 

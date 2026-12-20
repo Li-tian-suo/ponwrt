@@ -1,0 +1,263 @@
+Subject: [PATCH] mt7915: bound RX header gap and TX status walk
+
+Sources:
+openwrt/mt76 b44e6b269c854bb9a9167843e1320f05aa888465
+openwrt/mt76 7311c39c7bf054f990ba7cad37ae4b9c92f5fd3a
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name> (both upstream commits)
+Signed-off-by: Maoyi Xie <maoyixie.tju@gmail.com> (TX status fix)
+
+PonWRT follow-up: validate linear RX groups before access and finish
+already released TX packets even if a notification ends early.
+
+diff --git a/mt76_connac_mac.c b/mt76_connac_mac.c
+index 0f4bb1f..504ba7d 100644
+--- a/mt76_connac_mac.c
++++ b/mt76_connac_mac.c
+@@ -1053,7 +1053,6 @@ int mt76_connac2_mac_fill_rx_rate(struct mt76_dev *dev,
+ 	bool cck = false;
+ 
+ 	v0 = le32_to_cpu(rxv[0]);
+-	v2 = le32_to_cpu(rxv[2]);
+ 
+ 	idx = i = FIELD_GET(MT_PRXV_TX_RATE, v0);
+ 	nss = FIELD_GET(MT_PRXV_NSTS, v0) + 1;
+@@ -1068,6 +1067,7 @@ int mt76_connac2_mac_fill_rx_rate(struct mt76_dev *dev,
+ 			dcm = FIELD_GET(MT_PRXV_DCM, v0);
+ 		bw = FIELD_GET(MT_PRXV_FRAME_MODE, v0);
+ 	} else {
++		v2 = le32_to_cpu(rxv[2]);
+ 		stbc = FIELD_GET(MT_CRXV_HT_STBC, v2);
+ 		gi = FIELD_GET(MT_CRXV_HT_SHORT_GI, v2);
+ 		*mode = FIELD_GET(MT_CRXV_TX_MODE, v2);
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index e5f07c5..e6f55dd 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -282,11 +282,24 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 	struct mt7915_sta *msta = NULL;
+ 	u32 csum_status = *(u32 *)skb->cb;
+ 	bool hdr_trans;
++	unsigned int words = 6;
+ 	u16 hdr_gap;
+ 	u16 seq_ctrl = 0;
+ 	__le16 fc = 0;
+ 	int idx;
+ 
++	/* Validate every optional group before reading PN, QoS or RXV data. */
++	if (rxd1 & MT_RXD1_NORMAL_GROUP_4)
++		words += 4;
++	if (rxd1 & MT_RXD1_NORMAL_GROUP_1)
++		words += 4;
++	if (rxd1 & MT_RXD1_NORMAL_GROUP_2)
++		words += 2;
++	if (rxd1 & MT_RXD1_NORMAL_GROUP_3)
++		words += (rxd1 & MT_RXD1_NORMAL_GROUP_5) ? 20 : 2;
++	if (unlikely(skb_headlen(skb) <= words * sizeof(*rxd)))
++		return -EINVAL;
++
+ 	memset(status, 0, sizeof(*status));
+ 
+ 	if ((rxd1 & MT_RXD1_NORMAL_BAND_IDX) && !phy->mt76->band_idx) {
+@@ -365,8 +378,6 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 		seq_ctrl = FIELD_GET(MT_RXD8_SEQ_CTRL, v2);
+ 
+ 		rxd += 4;
+-		if ((u8 *)rxd - skb->data >= skb->len)
+-			return -EINVAL;
+ 	}
+ 
+ 	if (rxd1 & MT_RXD1_NORMAL_GROUP_1) {
+@@ -396,8 +407,6 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 			}
+ 		}
+ 		rxd += 4;
+-		if ((u8 *)rxd - skb->data >= skb->len)
+-			return -EINVAL;
+ 	}
+ 
+ 	if (rxd1 & MT_RXD1_NORMAL_GROUP_2) {
+@@ -418,8 +427,6 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 		}
+ 
+ 		rxd += 2;
+-		if ((u8 *)rxd - skb->data >= skb->len)
+-			return -EINVAL;
+ 	}
+ 
+ 	/* RXD Group 3 - P-RXV */
+@@ -429,8 +436,6 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 
+ 		rxv = rxd;
+ 		rxd += 2;
+-		if ((u8 *)rxd - skb->data >= skb->len)
+-			return -EINVAL;
+ 
+ 		v0 = le32_to_cpu(rxv[0]);
+ 		v1 = le32_to_cpu(rxv[1]);
+@@ -445,11 +450,8 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 		status->chain_signal[3] = to_rssi(MT_PRXV_RCPI3, v1);
+ 
+ 		/* RXD Group 5 - C-RXV */
+-		if (rxd1 & MT_RXD1_NORMAL_GROUP_5) {
++		if (rxd1 & MT_RXD1_NORMAL_GROUP_5)
+ 			rxd += 18;
+-			if ((u8 *)rxd - skb->data >= skb->len)
+-				return -EINVAL;
+-		}
+ 
+ 		if (!is_mt7915(&dev->mt76) || (rxd1 & MT_RXD1_NORMAL_GROUP_5)) {
+ 			ret = mt76_connac2_mac_fill_rx_rate(&dev->mt76, status,
+@@ -467,6 +469,9 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 	}
+ 
+ 	hdr_gap = (u8 *)rxd - skb->data + 2 * remove_pad;
++	if (hdr_gap + (hdr_trans ? ETH_HLEN : sizeof(__le16)) > skb_headlen(skb))
++		return -EINVAL;
++
+ 	if (hdr_trans && ieee80211_has_morefrags(fc)) {
+ 		struct ieee80211_vif *vif;
+ 		int err;
+@@ -504,6 +509,8 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 		}
+ 
+ 		if (pad_start) {
++			if (pad_start + 2 > skb_headlen(skb))
++				return -EINVAL;
+ 			memmove(skb->data + 2, skb->data, pad_start);
+ 			skb_pull(skb, 2);
+ 		}
+@@ -512,6 +519,10 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 	if (!hdr_trans) {
+ 		struct ieee80211_hdr *hdr;
+ 
++		if (skb_headlen(skb) < sizeof(fc) ||
++		    skb_headlen(skb) < ieee80211_hdrlen(((struct ieee80211_hdr *)skb->data)->frame_control))
++			return -EINVAL;
++
+ 		if (insert_ccmp_hdr) {
+ 			u8 key_id = FIELD_GET(MT_RXD1_NORMAL_KEY_ID, rxd1);
+ 
+@@ -525,7 +536,7 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 			qos_ctl = *ieee80211_get_qos_ctl(hdr);
+ 		} else if (ieee80211_is_back_req(fc) && mt7915_npu_active(dev) &&
+ 			   status->wcid &&
+-			   skb->len >= sizeof(struct ieee80211_bar)) {
++			   skb_headlen(skb) >= sizeof(struct ieee80211_bar)) {
+ 			struct ieee80211_bar *bar = (struct ieee80211_bar *)hdr;
+ 			u16 ctrl = le16_to_cpu(bar->control);
+ 			u16 ssn = IEEE80211_SEQ_TO_SN(le16_to_cpu(bar->start_seq_num));
+@@ -541,7 +552,8 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 				     *info);
+ 	}
+ 
+-	if (rxv && mode >= MT_PHY_TYPE_HE_SU && !(status->flag & RX_FLAG_8023))
++	if (rxv && (rxd1 & MT_RXD1_NORMAL_GROUP_5) &&
++	    mode >= MT_PHY_TYPE_HE_SU && !(status->flag & RX_FLAG_8023))
+ 		mt76_connac2_mac_decode_he_radiotap(&dev->mt76, skb, rxv, mode);
+ 
+ 	if (!status->wcid || !ieee80211_is_data_qos(fc))
+@@ -903,8 +915,9 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+ 		u32 msdu, info;
+ 		u8 i;
+ 
+-		if (WARN_ON_ONCE((void *)cur_info >= end))
+-			return;
++		/* A short notification may already have released TXWIs. */
++		if (unlikely((void *)(cur_info + 1) > end))
++			break;
+ 
+ 		/*
+ 		 * 1'b1: new wcid pair.
+@@ -947,7 +960,7 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+ 		if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3))
+ 			continue;
+ 
+-		for (i = 0; i < 1 + v3; i++) {
++		for (i = 0; i < 1 + v3 && count < total; i++) {
+ 			if (v3) {
+ 				msdu = (info >> (15 * i)) & MT_TX_FREE_MSDU_ID_V3;
+ 				if (msdu == MT_TX_FREE_MSDU_ID_V3)
+@@ -978,12 +991,12 @@ mt7915_mac_tx_free_v0(struct mt7915_dev *dev, void *data, int len)
+ 	bool wake = false;
+ 	u8 i, count;
+ 
+-	mt7915_mac_tx_free_prepare(dev);
+-
+ 	count = FIELD_GET(MT_TX_FREE_MSDU_CNT_V0, le16_to_cpu(free->ctrl));
+-	if (WARN_ON_ONCE((void *)&info[count] > end))
++	if (unlikely((void *)&info[count] > end))
+ 		return;
+ 
++	mt7915_mac_tx_free_prepare(dev);
++
+ 	for (i = 0; i < count; i++) {
+ 		struct mt76_txwi_cache *txwi;
+ 		u16 msdu = le16_to_cpu(info[i]);
+@@ -1041,6 +1054,9 @@ bool mt7915_rx_check(struct mt76_dev *mdev, void *data, int len)
+ 	__le32 *end = (__le32 *)&rxd[len / 4];
+ 	enum rx_pkt_type type;
+ 
++	if (unlikely(len < (int)sizeof(struct mt76_connac_tx_free)))
++		return false;
++
+ 	type = le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE);
+ 
+ 	switch (type) {
+@@ -1067,24 +1083,31 @@ void mt7915_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ {
+ 	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
+ 	__le32 *rxd = (__le32 *)skb->data;
+-	__le32 *end = (__le32 *)&skb->data[skb->len];
++	__le32 *end = (__le32 *)&skb->data[skb_headlen(skb)];
+ 	enum rx_pkt_type type;
+ 
++	if (unlikely(skb_headlen(skb) < sizeof(struct mt76_connac_tx_free)))
++		goto drop;
++
+ 	type = le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE);
+ 
+ 	switch (type) {
+ 	case PKT_TYPE_TXRX_NOTIFY:
+-		mt7915_mac_tx_free(dev, skb->data, skb->len);
++		mt7915_mac_tx_free(dev, skb->data, skb_headlen(skb));
+ 		napi_consume_skb(skb, 1);
+ 		break;
+ 	case PKT_TYPE_TXRX_NOTIFY_V0:
+-		mt7915_mac_tx_free_v0(dev, skb->data, skb->len);
++		mt7915_mac_tx_free_v0(dev, skb->data, skb_headlen(skb));
+ 		napi_consume_skb(skb, 1);
+ 		break;
+ 	case PKT_TYPE_RX_EVENT:
++		if (unlikely(skb_headlen(skb) < sizeof(struct mt76_connac2_mcu_rxd)))
++			goto drop;
+ 		mt7915_mcu_rx_event(dev, skb);
+ 		break;
+ 	case PKT_TYPE_TXRXV:
++		if (skb_headlen(skb) < 26 * sizeof(*rxd))
++			goto drop;
+ 		mt7915_mac_fill_rx_vector(dev, skb);
+ 		break;
+ 	case PKT_TYPE_TXS:
+@@ -1093,10 +1116,12 @@ void mt7915_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ 		dev_kfree_skb(skb);
+ 		break;
+ 	case PKT_TYPE_RX_FW_MONITOR:
+-		mt7915_debugfs_rx_fw_monitor(dev, skb->data, skb->len);
++		mt7915_debugfs_rx_fw_monitor(dev, skb->data, skb_headlen(skb));
+ 		dev_kfree_skb(skb);
+ 		break;
+ 	case PKT_TYPE_NORMAL:
++		if (unlikely(skb_headlen(skb) < 6 * sizeof(*rxd)))
++			goto drop;
+ 		if (!mt7915_mac_fill_rx(dev, skb, q, info)) {
+ 			if (mt7915_npu_active(dev) &&
+ 			    (q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1))
+@@ -1106,6 +1131,7 @@ void mt7915_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ 		}
+ 		fallthrough;
+ 	default:
++drop:
+ 		dev_kfree_skb(skb);
+ 		break;
+ 	}

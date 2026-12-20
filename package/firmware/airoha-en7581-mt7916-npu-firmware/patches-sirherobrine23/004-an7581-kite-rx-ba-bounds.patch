@@ -1,0 +1,339 @@
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -117,24 +117,29 @@
+ 		wifi_cnt_inc(band, 76);
+ 		kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 		return -1;
+ 	}
+ 
+ 	/* 802.11 frame control: data needs QoS and must not be 0xC0 */
+ 	fc = *(u16 *)(buf + 24);
+ 	if ((fc & 8) && (!(fc & 0x80) || (fc & 0xC0) == 0xC0)) {
+ 		kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 		return -1;
+ 	}
+ 
++	if (((w2 >> 16) & 0xF) >= 8 || bss >= 16 ||
++	    (!wifi_dbdc_mode && wcid > 150) ||
++	    (wcid && !(wifi_dbdc_mode ? (wcid > 150 ? ba_table_a : ba_table_b) :
++				       (band ? ba_table_b : ba_table_a))))
++		return -1;
+ 	n->tid = (w2 >> 16) & 0xF;
+ 	n->wcid = wcid;
+ 	n->sn = *(u16 *)(buf + 32) >> 4;
+ 	n->buf_id = buf_id;
+ 	n->amsdu = *(u32 *)(buf + 16) & 3;
+ 	n->len = len;
+ 	n->bss = bss;
+ 	n->hdr = hdr;
+ 
+ 	wifi_cnt_inc(band, 84);
+ 	kite_rx_stats(band, bss, raw, raw, wcid, pay);
+ 	if (band == 1)
+@@ -308,25 +313,26 @@
+ 		last = ba_seq_scan(entry, fs);
+ 		if (last == 0xFFFF)
+ 			last = *(u16 *)(e + 18);
+ 		else
+ 			*(u16 *)(e + 18) = last;
+ 		*(u8 *)(e + 23) = 4;
+ 	}
+ 
+ 	/* inside the window: hold it in SN order */
+ 	wifi_cnt_inc(band, 64);
+ 	node = reorder_node_alloc(band, &pool, &idx);
+ 	if (node == 0) {
+-		/* drop the frame, keep its buffer */
++		/* No node owns this frame; the caller will not release it. */
++		buf_id_free(0, band, pn.buf_id);
+ 		wifi_cnt_inc(band, 80);
+ 		return -1;
+ 	}
+ 
+ 	*(u8 *)(node + 16) = pn.hdr;
+ 	*(u16 *)(node + 20) = pn.buf_id;
+ 	*(u16 *)(node + 24) = sn;
+ 	*(u16 *)(node + 22) = idx;
+ 	*(u16 *)(node + 26) = pn.len;
+ 	*(u8 *)(node + 17) = pn.tid;
+ 	*(u8 *)(node + 28) = pn.amsdu;
+ 	*(u8 *)(node + 18) = pn.wcid;
+@@ -501,32 +507,32 @@
+ 		if (off)
+ 			wifi_cnt_inc(band, off);
+ 	}
+ 	return idx;
+ }
+ 
+ /* up to 0xDAC copied into one buffer, up to 0x4000 sent in segments,
+  * longer dropped; returns the next index */
+ static u32 kite_rx_multi(u32 band, u32 idx, u32 len, u32 count)
+ {
+ 	u32 ring = band ? rxd_base_5g : rxd_base_2g;
+ 	s16 *tbl = band ? (s16 *)rxd_5g_bufid_table : (s16 *)rxd_2g_bufid_base;
+-	u32 n = count & 0xFF;
++	u32 n = count;
+ 	u32 desc, w1, frag, off, dst, retry;
+ 	u8 flags, seg;
+ 	s32 id;
+ 
+ 	wifi_cnt_inc(band, 116);
+ 
+-	if (len >= 0x4000) {
++	if (!len || count > 7 || len >= 0x4000) {
+ 		wifi_cnt_inc(band, 132);
+ 		idx = kite_rx_skip(ring, idx, n, band, 0);
+ 		goto out;
+ 	}
+ 
+ 	if (len > KITE_RX_BUF_LEN) {
+ 		wifi_cnt_inc(band, 120);
+ 		seg = 0;
+ 		while (n != 0) {
+ 			id = buf_id_alloc_hw(0, band);
+ 			if (id == -1) {
+ 				wifi_cnt_inc(band, 132);
+@@ -540,32 +546,33 @@
+ 			/* bit 1 last segment, 4:2 segment, 7:5 count */
+ 			flags = ((w1 >> 29) & 2) | (seg << 2) |
+ 				(((count & 7) << 5) & 0xFE);
+ 			if (pkt_forward(tbl[idx], len & 0xFFFF, 0, 0, band,
+ 					flags, frag, 0, 0) != 0) {
+ 				for (retry = wifi_retry_limit & 0xFF; retry;
+ 				     retry--)
+ 					if (pkt_forward(tbl[idx], len & 0xFFFF,
+ 							0, 0, band, flags,
+ 							frag, 0, 0) == 0)
+ 						break;
+ 				if (retry == 0) {
+-					/* core 3 is stuck: drop the rest */
++					/* The old descriptor still owns its buffer. Return the unused replacement. */
++					buf_id_free(0, band, (u16)id);
+ 					idx = kite_rx_skip(ring, idx, n, band,
+ 							   124);
+ 					goto out;
+ 				}
+ 			}
+ 			tbl[idx] = id;
+-			*(u32 *)desc = wifi_pkt_va(id);
++			*(u32 *)desc = wifi_pkt_dma(id);
+ 			*(u16 *)(desc + 6) = (*(u16 *)(desc + 6) & 0x4000) |
+ 					     KITE_RX_BUF_LEN;
+ 			n--;
+ 			idx = (idx >= KITE_RX_RING_LAST) ? 0 : idx + 1;
+ 		}
+ 		goto out;
+ 	}
+ 
+ 	wifi_cnt_inc(band, 128);
+ 	id = buf_id_alloc_hw(0, band);
+ 	if (id == -1) {
+ 		wifi_cnt_inc(band, 0);
+@@ -596,64 +603,76 @@
+ 	else
+ 		rxd_2g_cpu_idx = idx;
+ 	return idx;
+ }
+ 
+ /* ================================================================
+  * Rx rings
+  * ================================================================ */
+ 
+ /* walk the descriptors of one frame; 0 when it is not complete */
+ static NPU_INLINE u32 kite_rx_frame(u32 ring, u32 *ridx, u32 *len, u32 band)
+ {
+-	u32 idx = *ridx, n = 0, desc, w1;
++	u32 idx = *ridx, n = 0, desc, w1, frag;
++	int invalid = 0;
+ 
+ 	*len = 0;
++	if (!ring || idx > KITE_RX_RING_LAST)
++		return 0;
+ 	while (1) {
+ 		n++;
+ 		desc = ring + idx * 16;
+ 		w1 = *(volatile u32 *)(desc + 4);
+ 		if (!(w1 & 0x80000000))
+ 			return 0;
+ 		wifi_cnt_inc(band, 8);
+ 		w1 = *(volatile u32 *)(desc + 4);
+-		*len += (w1 >> 16) & 0x3FFF;
++		frag = (w1 >> 16) & 0x3FFF;
++		if (!frag || frag > KITE_RX_BUF_LEN)
++			invalid = 1;
++		*len += frag;
+ 		if (w1 & 0x40000000)
+ 			break;
++		if (n == KITE_RX_RING_LAST + 1) {
++			invalid = 1;
++			break;
++		}
+ 		idx = (idx >= KITE_RX_RING_LAST) ? 0 : idx + 1;
+ 	}
++	if (invalid || *len >= 0x4000)
++		*len = 0;
+ 	*ridx = idx;
+ 	return n;
+ }
+ 
+ /* 2.4G ring: one frame per call */
+ static void kite_rx_2g(void)
+ {
+ 	u32 ridx = rxd_2g_cpu_idx;
+ 	u32 ring = rxd_base_2g;
+ 	u32 len, n, desc, next, done;
+ 	s32 id, old = -1, r;
+ 
+ 	wifi_cnt_inc(0, 4);
+ 	if (wifi_no_ba_test == 0 &&
+ 	    KITE_TICK - rxd_2g_flush_tick > 9) {
+ 		ba_timeout_scan(0);
+ 		rxd_2g_flush_tick = KITE_TICK;
+ 	}
+ 
+ 	n = kite_rx_frame(ring, &ridx, &len, 0);
+ 	if (n == 0)
+ 		return;
+ 
+-	if (n != 1) {
++	if (n != 1 || !len) {
+ 		next = kite_rx_multi(0, rxd_2g_cpu_idx, len, n);
+ 	} else {
+ 		desc = ring + ridx * 16;
+ 		next = (ridx >= KITE_RX_RING_LAST) ? 0 : ridx + 1;
+ 		id = buf_id_alloc_hw(0, 0);
+ 		if (id != -1) {
+ 			old = ((s16 *)rxd_2g_bufid_base)[ridx];
+ 			((u16 *)rxd_2g_bufid_base)[ridx] = id;
+ 			*(u32 *)desc = wifi_pkt_dma(id);
+ 		} else {
+ 			ba_flush_all(0);
+ 		}
+@@ -704,25 +723,25 @@
+ 
+ 	n = kite_rx_frame(ring, &ridx, &len, 1);
+ 	if (n == 0)
+ 		return;
+ 
+ 	if (len - 504 <= 16)
+ 		wifi_cnt_inc(1, 0xF0);
+ 	else if (len - 1510 <= 16)
+ 		wifi_cnt_inc(1, 0xF4);
+ 	else
+ 		wifi_cnt_inc(1, 0xF8);
+ 
+-	if (n != 1) {
++	if (n != 1 || !len) {
+ 		next = kite_rx_multi(1, rxd_5g_cpu_idx, len, n);
+ 		*(u32 *)(pcie_base_5g + 8) = next ? next - 1 :
+ 					     KITE_RX_RING_LAST;
+ 		return;
+ 	}
+ 
+ 	desc = ring + ridx * 16;
+ 	next = (ridx >= KITE_RX_RING_LAST) ? 0 : ridx + 1;
+ 	id = buf_id_alloc_hw(0, 1);
+ 	if (id == -1) {
+ 		ba_flush_all(1);
+ 		*(u16 *)(desc + 6) = (*(u16 *)(desc + 6) & 0x4000) |
+diff --git a/npu_wifi_ba.c b/npu_wifi_ba.c
+--- a/npu_wifi_ba.c
++++ b/npu_wifi_ba.c
+@@ -76,24 +76,30 @@
+ /* ================================================================
+  * Frame out of the reorder engine
+  * ================================================================ */
+ 
+ /* host for a rate-limited BSS, a waiting band or no offload; else the
+  * wire over TDMA from hdr, where the 802.3 frame starts */
+ NPU_HOT int pkt_enqueue_bridge(u32 buf_id, u32 pkt_len, u32 hdr,
+ 		       u32 band, u32 bss)
+ {
+ 	u32 size, tx_len;
+ 	int ret;
+ 
++	if (buf_id >= BUFID_POOL_ENTRIES)
++		return -1;
++	if (band > 1 || bss >= 16 || !pkt_len || pkt_len > 3500) {
++		buf_id_free(0, band, buf_id);
++		return -1;
++	}
+ 	if (ratelimit_table[band * 16 + bss] != 0) {
+ 		ret = pkt_forward((s16)buf_id, pkt_len, 0, 0, band, 2,
+ 				  pkt_len, -2, 0);
+ 		/* back to the buffer manager */
+ 		if (ret != 0)
+ 			buf_id_free(0, band, buf_id);
+ 		return ret;
+ 	}
+ 
+ 	if ((wifi_force_to_cpu &&
+ 	     ((band == 1 && wifi_wait_band_5g == 1) ||
+ 	      (band == 0 && wifi_wait_band_2g == 1))) ||
+@@ -156,25 +162,26 @@
+ {
+ 	if (*(u8 *)((u32)entry + 25) | wifi_dbdc_mode)
+ 		hw_mutex_unlock(ba_mutex_5g);
+ 	else
+ 		hw_mutex_unlock(ba_mutex_2g);
+ }
+ 
+ static NPU_HOT void ba_check_node(u32 *node, u32 band, int msdu)
+ {
+ 	s16 bid = *(s16 *)((u32)node + 20);
+ 	u16 len = *(u16 *)((u32)node + 26);
+ 
+-	if (bid <= 5600 && len != 0 && *(u8 *)((u32)node + 28) <= 3)
++	if (bid >= 0 && (u32)bid < BUFID_POOL_ENTRIES && len != 0 &&
++	    len <= 3500 && *(u8 *)((u32)node + 28) <= 3)
+ 		return;
+ 	if (msdu)
+ 		npu_printf("[%d,%s]!!ERROR:[%s] bufid is over: %d, or pkt len is msdu_blk->datalength=%d\n",
+ 			   652, "ba_indicate_reordering_mpdus_le_seq",
+ 			   (band == 1) ? "5G" : "2.4G", (s32)bid, (u32)len);
+ 	else
+ 		npu_printf("[%d,%s]!![%s]ERROR: bufid is over: %d, or pkt len is mpdu_blk->datalength=%d\n",
+ 			   638, "ba_indicate_reordering_mpdus_le_seq",
+ 			   (band == 1) ? "5G" : "2.4G", (s32)bid, (u32)len);
+ }
+ 
+ /* take the head MPDU off the entry */
+@@ -322,27 +329,35 @@
+ 		ba_indicate_le_seq(entry, sn);
+ 		*(u16 *)((u32)entry + 18) = sn;
+ 		r = ba_seq_scan(entry, sn);
+ 		if (r != 0xFFFF)
+ 			*(u16 *)((u32)entry + 18) = r;
+ 		wifi_cnt_inc(*(u8 *)((u32)entry + 25), 200);
+ 	}
+ }
+ 
+ /* the active entry of (wcid, tid) the band owns, or NULL */
+ static NPU_HOT u32 *ba_band_entry(u32 band, u32 wcid, u32 tid)
+ {
+-	u32 off = (wcid - 1) * 224 + tid * 28;
+-	u32 e;
++	u32 off, e, base;
+ 
++	if (band > 1 || !wcid || tid >= 8 ||
++	    wcid > (wifi_dbdc_mode ? 300 : 150))
++		return NULL;
++	base = wifi_dbdc_mode ? (wcid > 150 ? ba_table_a : ba_table_b) :
++				(band ? ba_table_b : ba_table_a);
++	if (!base)
++		return NULL;
++	off = (wcid - 1) * 224 + tid * 28;
++
+ 	if (wifi_dbdc_mode == 0) {
+ 		e = (band != 0 ? ba_table_b : ba_table_a) + off;
+ 		if (e == 0 || *(u8 *)(e + 24) != 4)
+ 			return NULL;
+ 		return (u32 *)e;
+ 	}
+ 	if (wcid > 150)
+ 		e = ba_table_a + off - 150 * 224;
+ 	else
+ 		e = ba_table_b + off;
+ 	if (*(u8 *)(e + 25) != band || *(u8 *)(e + 24) != 4)
+ 		return NULL;

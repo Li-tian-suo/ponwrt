@@ -1,0 +1,296 @@
+Subject: [PATCH] net: airoha: bound RX polling and drain shared IRQs before NAPI teardown
+
+PonWRT 170 and 179 with scatter tail discard after a failed RX segment.
+Preserve independent PON control traffic and guard duplicate TX returns.
+Revert with the archived QDMA candidates. DMA stop confirmation is separate.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index fe7f7ee..968c077 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -55,8 +55,10 @@ static void airoha_qdma_set_irqmask(struct airoha_irq_bank *irq_bank,
+ 
+ 	spin_lock_irqsave(&irq_bank->irq_lock, flags);
+ 
+-	irq_bank->irqmask[index] &= ~clear;
+-	irq_bank->irqmask[index] |= set;
++	if (irq_bank->stopping)
++		set = 0;
++	WRITE_ONCE(irq_bank->irqmask[index],
++		   (irq_bank->irqmask[index] & ~clear) | set);
+ 	airoha_qdma_wr(qdma, REG_INT_ENABLE(bank, index),
+ 		       irq_bank->irqmask[index]);
+ 	/* Read irq_enable register in order to guarantee the update above
+@@ -982,7 +984,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 	int qid = q - &q->qdma->q_rx[0], done = 0;
+ 	struct airoha_eth *eth = q->qdma->eth;
+ 
+-	while (done < budget) {
++	while (done < budget && q->queued) {
+ 		struct airoha_queue_entry *e = &q->entry[q->tail];
+ 		struct airoha_qdma_desc *desc = &q->desc[q->tail];
+ 		u32 hash, reason, msg0, msg1, desc_ctrl;
+@@ -1000,6 +1002,8 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 
+ 		q->tail = (q->tail + 1) % q->ndesc;
+ 		q->queued--;
++		/* Bound work even for dropped buffers and unfinished frames. */
++		done++;
+ 
+ 		dma_sync_single_for_cpu(eth->dev, e->dma_addr, e->dma_len,
+ 					dir);
+@@ -1045,6 +1049,14 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 		if (pon_control) {
+ 			struct sk_buff *skb;
+ 
++			/* A data skb in progress must not relax the size bound
++			 * for a separate control skb with its own shared info.
++			 */
++			if (unlikely(len > e->dma_len)) {
++				atomic64_inc(&dev->pon_stats.rx_descriptors_dropped);
++				page_pool_put_full_page(q->page_pool, page, true);
++				continue;
++			}
+ 			skb = airoha_qdma_build_pon_control_skb(q, e, netdev,
+ 								len);
+ 			if (!skb) {
+@@ -1053,12 +1065,19 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 				continue;
+ 			}
+ 
+-			done++;
+ 			airoha_qdma_dispatch_pon_control(dev, netdev, skb, msg0);
+ 			continue;
+ 		}
+ 
++		/* After a lost fragment, do not parse its tail as Ethernet.
++		 * Independent PON control frames above do not consume this state.
++		 */
++		if (unlikely(q->drop_rx_tail))
++			goto free_frag;
++
+ 		if (!q->skb) { /* first buffer */
++			if (unlikely(len < ETH_HLEN))
++				goto free_frag;
+ 			q->skb = napi_build_skb(e->buf - AIROHA_RX_HEADROOM,
+ 						q->buf_size);
+ 			if (!q->skb)
+@@ -1072,6 +1091,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 			skb_record_rx_queue(q->skb, qid);
+ 
+ 			if (airoha_qdma_lro_rx_skb(q, desc, msg1, len)) {
++				q->drop_rx_tail = !!(desc_ctrl & QDMA_DESC_MORE_MASK);
+ 				dev_core_stats_rx_dropped_inc(netdev);
+ 				dev_kfree_skb(q->skb);
+ 				q->skb = NULL;
+@@ -1121,7 +1141,6 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 			airoha_ppe_check_skb(&eth->ppe->dev, q->skb, hash,
+ 					     false);
+ 
+-		done++;
+ 		if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
+ 			u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
+ 
+@@ -1133,6 +1152,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 		q->skb = NULL;
+ 		continue;
+ free_frag:
++		q->drop_rx_tail = !!(desc_ctrl & QDMA_DESC_MORE_MASK);
+ 		if (dev && !IS_ERR(dev) && test_bit(AIROHA_DEV_F_PON, &dev->flags))
+ 			atomic64_inc(&dev->pon_stats.rx_descriptors_dropped);
+ 		if (q->skb) {
+@@ -1151,12 +1171,15 @@ static int airoha_qdma_rx_napi_poll(struct napi_struct *napi, int budget)
+ 	struct airoha_queue *q = container_of(napi, struct airoha_queue, napi);
+ 	int cur, done = 0;
+ 
++	if (!budget)
++		return 0;
++
+ 	do {
+ 		cur = airoha_qdma_rx_process(q, budget - done);
+ 		done += cur;
+ 	} while (cur && done < budget);
+ 
+-	if (done < budget && napi_complete(napi)) {
++	if (done < budget && napi_complete_done(napi, done)) {
+ 		struct airoha_qdma *qdma = q->qdma;
+ 		int i, qid = q - &qdma->q_rx[0];
+ 		int intr_reg = qid < RX_DONE_HIGH_OFFSET ? QDMA_INT_REG_IDX1
+@@ -1235,7 +1258,9 @@ static int airoha_qdma_init_rx_queue(struct airoha_queue *q,
+ 		airoha_qdma_set(qdma, REG_RX_SCATTER_CFG(qid),
+ 				RX_RING_SG_EN_MASK);
+ 
+-	airoha_qdma_fill_rx_queue(q);
++	/* The probe unwind owns the registered NAPI and page pool. */
++	if (!airoha_qdma_fill_rx_queue(q))
++		return -ENOMEM;
+ 
+ 	return 0;
+ }
+@@ -1246,6 +1271,11 @@ static void airoha_qdma_cleanup_rx_queue(struct airoha_queue *q)
+ 	struct airoha_eth *eth = qdma->eth;
+ 	int qid = q - &qdma->q_rx[0];
+ 
++	/* An incomplete scatter packet owns pages outside the ring. */
++	q->drop_rx_tail = false;
++	dev_kfree_skb_any(q->skb);
++	q->skb = NULL;
++
+ 	while (q->queued) {
+ 		struct airoha_queue_entry *e = &q->entry[q->tail];
+ 		struct airoha_qdma_desc *desc = &q->desc[q->tail];
+@@ -1387,7 +1417,7 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
+ 	irq_queued = FIELD_GET(IRQ_ENTRY_LEN_MASK, status);
+ 
+ 	while (irq_queued > 0 && done < budget) {
+-		u32 qid, val = irq_q->q[head];
++		u32 qid, val = READ_ONCE(irq_q->q[head]);
+ 		struct airoha_qdma_desc *desc;
+ 		struct airoha_queue_entry *e;
+ 		struct airoha_queue *q;
+@@ -1397,7 +1427,7 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
+ 		if (val == 0xff)
+ 			break;
+ 
+-		irq_q->q[head] = 0xff; /* mark as done */
++		WRITE_ONCE(irq_q->q[head], 0xff); /* mark as done */
+ 		head = (head + 1) % irq_q->size;
+ 		irq_queued--;
+ 		done++;
+@@ -1420,13 +1450,16 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
+ 			goto unlock;
+ 
+ 		desc = &q->desc[index];
+-		desc_ctrl = le32_to_cpu(desc->ctrl);
++		desc_ctrl = le32_to_cpu(READ_ONCE(desc->ctrl));
+ 
+ 		if (!(desc_ctrl & QDMA_DESC_DONE_MASK) &&
+ 		    !(desc_ctrl & QDMA_DESC_DROP_MASK))
+ 			goto unlock;
+ 
+ 		e = &q->entry[index];
++		/* A duplicate completion must not reinsert a free descriptor. */
++		if (unlikely(e->dma_type == AIROHA_DMA_UNMAPPED))
++			goto unlock;
+ 		skb = e->skb;
+ 		e->skb = NULL;
+ 
+@@ -1456,11 +1489,13 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
+ 			}
+ 			txq = skb_get_tx_queue(skb->dev, skb);
+ 
+-			if (dev)
++			if (dev) {
+ 				spin_lock_bh(&dev->txq_lock[qidx]);
+-			netdev_tx_completed_queue(txq, 1, skb->len);
+-			if (dev)
++				netdev_tx_completed_queue(txq, 1, skb->len);
+ 				spin_unlock_bh(&dev->txq_lock[qidx]);
++			} else {
++				netdev_tx_completed_queue(txq, 1, skb->len);
++			}
+ 
+ 			dev_kfree_skb_any(skb);
+ 		}
+@@ -1997,16 +2032,22 @@ static irqreturn_t airoha_irq_handler(int irq, void *dev_instance)
+ 	struct airoha_qdma *qdma = irq_bank->qdma;
+ 	u32 rx_intr_mask = 0, rx_intr1, rx_intr2;
+ 	u32 intr[ARRAY_SIZE(irq_bank->irqmask)];
++	bool handled = false;
+ 	int i;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(intr); i++) {
+ 		intr[i] = airoha_qdma_rr(qdma, REG_INT_STATUS(i));
+-		intr[i] &= irq_bank->irqmask[i];
++		intr[i] &= READ_ONCE(irq_bank->irqmask[i]);
++		if (!intr[i])
++			continue;
++		handled = true;
+ 		airoha_qdma_wr(qdma, REG_INT_STATUS(i), intr[i]);
+ 	}
+ 
+-	if (!test_bit(DEV_STATE_INITIALIZED, &qdma->eth->state))
++	if (!handled)
+ 		return IRQ_NONE;
++	if (!test_bit(DEV_STATE_INITIALIZED, &qdma->eth->state))
++		return IRQ_HANDLED;
+ 
+ 	rx_intr1 = intr[1] & RX_DONE_LOW_INT_MASK;
+ 	if (rx_intr1) {
+@@ -2070,6 +2111,7 @@ static int airoha_qdma_init_irq_banks(struct platform_device *pdev,
+ 				       irq_bank);
+ 		if (err)
+ 			return err;
++		irq_bank->registered = true;
+ 	}
+ 
+ 	return 0;
+@@ -2111,11 +2153,39 @@ static int airoha_qdma_init(struct platform_device *pdev,
+ 	return airoha_qdma_hw_init(qdma);
+ }
+ 
++/* Prevent a poll completing in parallel with removal from rearming
++ * the bank. Free only our shared handler and drain it before NAPI deletion.
++ */
++static void airoha_qdma_release_irqs(struct airoha_qdma *qdma)
++{
++	int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(qdma->irq_banks); i++) {
++		struct airoha_irq_bank *bank = &qdma->irq_banks[i];
++		unsigned long flags;
++
++		if (!bank->registered)
++			continue;
++
++		spin_lock_irqsave(&bank->irq_lock, flags);
++		bank->stopping = true;
++		spin_unlock_irqrestore(&bank->irq_lock, flags);
++		for (j = 0; j < ARRAY_SIZE(bank->irqmask); j++)
++			if (READ_ONCE(bank->irqmask[j]))
++				airoha_qdma_irq_disable(bank, j, ~0U);
++
++		devm_free_irq(qdma->eth->dev, bank->irq, bank);
++		bank->registered = false;
++	}
++}
++
+ static void airoha_qdma_cleanup(struct airoha_eth *eth,
+ 				struct airoha_qdma *qdma)
+ {
+ 	int i;
+ 
++	/* Also covers probe failures before NAPI was enabled. */
++	airoha_qdma_release_irqs(qdma);
+ 	if (test_bit(DEV_STATE_INITIALIZED, &eth->state)) {
+ 		u32 status;
+ 
+@@ -2225,6 +2295,7 @@ static void airoha_qdma_stop_napi(struct airoha_qdma *qdma)
+ {
+ 	int i;
+ 
++	airoha_qdma_release_irqs(qdma);
+ 	for (i = 0; i < ARRAY_SIZE(qdma->q_tx_irq); i++)
+ 		napi_disable(&qdma->q_tx_irq[i].napi);
+ 
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index c608f3b..ca0ec65 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -222,6 +222,7 @@ struct airoha_queue {
+ 	int buf_size;
+ 	bool txq_stopped;
+ 	bool flushing;
++	bool drop_rx_tail;
+ 
+ 	struct napi_struct napi;
+ 	struct page_pool *page_pool;
+@@ -607,6 +608,8 @@ struct airoha_irq_bank {
+ 	/* protect concurrent irqmask accesses */
+ 	spinlock_t irq_lock;
+ 	u32 irqmask[QDMA_INT_REG_MAX];
++	bool registered;
++	bool stopping;
+ 	int irq;
+ };
+ 

@@ -1,0 +1,104 @@
+diff --git a/mac80211.c b/mac80211.c
+index db64b97..9636411 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1615,10 +1615,10 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+ void mt76_rx_poll_complete(struct mt76_dev *dev, enum mt76_rxq_id q,
+ 			   struct napi_struct *napi)
+ {
+-	bool hw_reordered = q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1 ||
+-			    mt76_npu_device_active(dev) ||
+-			    (mtk_wed_device_active(&dev->mmio.wed) &&
+-			     !(dev->q_rx[q].flags & MT_QFLAG_SW_REORDER));
++	bool hw_reordered = !(dev->q_rx[q].flags & MT_QFLAG_SW_REORDER) &&
++			    (q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1 ||
++			     mt76_npu_device_active(dev) ||
++			     mtk_wed_device_active(&dev->mmio.wed));
+ 	struct sk_buff_head frames;
+ 	struct sk_buff *skb;
+ 
+diff --git a/mt7915/main.c b/mt7915/main.c
+index d0b75a9..980b470 100644
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -1046,7 +1046,7 @@ mt7915_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 		if (ret)
+ 			break;
+ 		ret = mt7915_mcu_add_rx_ba(dev, params, true);
+-		/* Kite BA also reorders protected frames; PN stays with mac80211.
++		/* Kite DMA can use host BA windows. PN stays with mac80211.
+ 		 * On 98K NPU, program BA window in lockstep with hardware RX BA even
+ 		 * when ADDBA arrives before hostapd marks the station AUTHORIZED; PPE
+ 		 * flow learning remains gated on msta->npu_authorized.
+@@ -1973,6 +1973,7 @@ static int mt7915_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 
+ 		mt7915_intra_sta(dev, sta, true);
+ 		if (mt7915_npu_active(dev) && !mt7915_npu_is_98k(dev) &&
++		    !mt7915_npu_host_reorder(dev) &&
+ 		    vif->type == NL80211_IFTYPE_AP) {
+ 			for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++)
+ 				if (rcu_access_pointer(msta->wcid.aggr[tid]))
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index 7dc427e..bd2b6fb 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -714,6 +714,12 @@ static inline void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir
+ }
+ #endif
+ 
++static inline bool mt7915_npu_host_reorder(struct mt7915_dev *dev)
++{
++	return dev->mt76.q_rx[MT_RXQ_NPU0].flags & MT_QFLAG_SW_REORDER;
++}
++
++
+ static inline u16 mt7915_wtbl_size(struct mt7915_dev *dev)
+ {
+ 	if (mt7915_npu_active(dev))
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index aa856a4..92da152 100644
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -279,6 +279,11 @@ bool mt7915_npu_is_98k(struct mt7915_dev *dev)
+ 	return dev->npu && airoha_npu_is_mt7916_rx_only(dev->npu->npu);
+ }
+ 
++/* Changing BA ownership requires a fresh set of RX agreements. */
++static bool kite_host_reorder = true;
++module_param(kite_host_reorder, bool, 0444);
++MODULE_PARM_DESC(kite_host_reorder, "Use mt76 RX reorder windows for Kite DMA");
++
+ bool mt7915_npu_is_kite(struct mt7915_dev *dev)
+ {
+ 	return dev->npu && airoha_npu_is_mt7916_kite(dev->npu->npu);
+@@ -719,6 +724,12 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 	}
+ 	priv->npu = npu;
+ 	dev->npu = priv;
++	for (i = MT_RXQ_NPU0; i <= MT_RXQ_NPU1; i++) {
++		if (kite_host_reorder && mt7915_npu_is_kite(dev))
++			dev->mt76.q_rx[i].flags |= MT_QFLAG_SW_REORDER;
++		else
++			dev->mt76.q_rx[i].flags &= ~MT_QFLAG_SW_REORDER;
++	}
+ 	priv->ppe = airoha_ppe_get_dev(device);
+ 	if (IS_ERR(priv->ppe)) {
+ 		err = PTR_ERR(priv->ppe);
+@@ -1127,7 +1138,7 @@ int mt7915_npu_ba(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+ {
+ 	u32 packed;
+ 
+-	if (!dev->npu)
++	if (!dev->npu || mt7915_npu_host_reorder(dev))
+ 		return 0;
+ 	if (!wcid || wcid > MT7915_NPU_STA_MAX || tid > 7)
+ 		return 0;
+@@ -1149,7 +1160,7 @@ int mt7915_npu_bar(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+ {
+ 	u32 packed;
+ 
+-	if (!dev->npu)
++	if (!dev->npu || mt7915_npu_host_reorder(dev))
+ 		return 0;
+ 	if (!wcid || wcid > MT7915_NPU_STA_MAX || tid > 7)
+ 		return 0;

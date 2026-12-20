@@ -1,0 +1,147 @@
+Subject: [PATCH CANDIDATE] mac80211: preserve key validity and control port forwarding
+
+Upstream author: Felix Fietkau <nbd@nbd.name>
+Source: immortalwrt/immortalwrt fd1d588c866204832bd7dbefd1c22add17128454
+Ordered source patches (Git blob SHA):
+516-wifi-mac80211-disable-decap-offload-for-a-key-not-in.patch e0ff74475e44898f761bfaf9f7b46cb993273b57
+517-wifi-mac80211-clear-the-upload-flag-of-a-key-on-restart.patch 61a1da3edc12b218c89e5fb1251b612cea9b2844
+551-wifi-mac80211-keep-control-port-frames-of-the-802.3-.patch 9aafb945f578f65bfa350246212dbf8452a18659
+552-wifi-mac80211-drop-an-802.3-frame-whose-key-is-not-i.patch 7d3299d77faa5c2bc700c78a9963ed72df45a22c
+553-wifi-mac80211-drop-a-fast-xmit-frame-whose-key-is-no.patch e2eeea629e70422edd4ced3e36a064816b50c9f5
+
+diff --git a/net/mac80211/key.c b/net/mac80211/key.c
+index f45e792..3cbf007 100644
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -538,11 +538,7 @@ static int ieee80211_key_replace(struct ieee80211_sub_if_data *sdata,
+ 		} else {
+ 			rcu_assign_pointer(link_sta->gtk[idx], new);
+ 		}
+-		/* Only needed for transition from no key -> key.
+-		 * Still triggers unnecessary when using Extended Key ID
+-		 * and installing the second key ID the first time.
+-		 */
+-		if (new && !old)
++		if (new)
+ 			ieee80211_check_fast_rx(sta);
+ 	} else {
+ 		defunikey = old &&
+@@ -990,10 +986,15 @@ void ieee80211_reenable_keys(struct ieee80211_sub_if_data *sdata)
+ 
+ 	if (ieee80211_sdata_running(sdata)) {
+ 		list_for_each_entry(key, &sdata->key_list, list) {
+-			if (!(key->flags & KEY_FLAG_TAINTED))
++			if (!(key->flags & KEY_FLAG_TAINTED)) {
++				/* the device was reset, it's no longer uploaded */
++				key->flags &= ~KEY_FLAG_UPLOADED_TO_HARDWARE;
+ 				increment_tailroom_need_count(sdata);
++			}
+ 			ieee80211_key_enable_hw_accel(key);
+ 		}
++
++		ieee80211_check_fast_rx_iface(sdata);
+ 	}
+ }
+ 
+diff --git a/net/mac80211/rx.c b/net/mac80211/rx.c
+index 1de58f7..194946d 100644
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -4747,6 +4747,7 @@ void ieee80211_check_fast_rx(struct sta_info *sta)
+ 	bool set_offload = false;
+ 	bool assign = false;
+ 	bool offload;
++	int i;
+ 
+ 	/* use sparse to check that we don't return without updating */
+ 	__acquire(check_fast_rx);
+@@ -4832,6 +4833,12 @@ void ieee80211_check_fast_rx(struct sta_info *sta)
+ 		goto clear;
+ 
+ 	rcu_read_lock();
++	for (i = 0; i < ARRAY_SIZE(sta->ptk); i++) {
++		key = rcu_dereference(sta->ptk[i]);
++		if (key && !(key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE))
++			goto clear_rcu;
++	}
++
+ 	key = rcu_dereference(sta->ptk[sta->ptk_idx]);
+ 	if (!key)
+ 		key = rcu_dereference(sdata->default_unicast_key);
+@@ -4931,6 +4938,7 @@ static void ieee80211_rx_8023(struct ieee80211_rx_data *rx,
+ 	struct sta_info *sta = rx->sta;
+ 	struct link_sta_info *link_sta;
+ 	struct sk_buff *skb = rx->skb;
++	struct ethhdr *ehdr = (struct ethhdr *)skb->data;
+ 	void *sa = skb->data + ETH_ALEN;
+ 	void *da = skb->data;
+ 
+@@ -4996,7 +5004,8 @@ static void ieee80211_rx_8023(struct ieee80211_rx_data *rx,
+ 
+ 	ieee80211_flow_learn(rx);
+ 
+-	if (fast_rx->internal_forward) {
++	if (fast_rx->internal_forward &&
++	    ehdr->h_proto != fast_rx->control_port_protocol) {
+ 		struct sk_buff *xmit_skb = NULL;
+ 		if (is_multicast_ether_addr(da)) {
+ 			xmit_skb = skb_copy(skb, GFP_ATOMIC);
+@@ -5286,6 +5295,9 @@ static void __ieee80211_rx_handle_8023(struct ieee80211_hw *hw,
+ 	struct ieee80211_fast_rx *fast_rx;
+ 	struct ieee80211_rx_data rx;
+ 	struct sta_info *sta;
++	struct ethhdr *ehdr;
++	static const u8 pae_group_addr[ETH_ALEN] __aligned(2) =
++		{ 0x01, 0x80, 0xc2, 0x00, 0x00, 0x03 };
+ 	int link_id = -1;
+ 
+ 	memset(&rx, 0, sizeof(rx));
+@@ -5321,6 +5333,12 @@ static void __ieee80211_rx_handle_8023(struct ieee80211_hw *hw,
+ 	if (!fast_rx)
+ 		goto drop;
+ 
++	ehdr = (struct ethhdr *)skb->data;
++	if (ehdr->h_proto == fast_rx->control_port_protocol &&
++	    !ieee80211_is_our_addr(rx.sdata, ehdr->h_dest, NULL) &&
++	    !ether_addr_equal(ehdr->h_dest, pae_group_addr))
++		goto drop;
++
+ 	ieee80211_rx_8023(&rx, fast_rx, skb->len);
+ 	return;
+ 
+diff --git a/net/mac80211/tx.c b/net/mac80211/tx.c
+index ba6757b..a77b957 100644
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -594,6 +594,7 @@ ieee80211_select_link_key(struct ieee80211_tx_data *tx)
+  * look at: with a station the pairwise key is all that can apply, without one
+  * the frame is group addressed. On an MLD the driver has to pick the group key
+  * itself, as the same frame goes out on several links that each have their own.
++ * mac80211 cannot encrypt an 802.3 frame, so a key not in hardware drops it.
+  */
+ static ieee80211_tx_result
+ ieee80211_select_key_8023(struct ieee80211_tx_data *tx)
+@@ -619,9 +620,10 @@ ieee80211_select_key_8023(struct ieee80211_tx_data *tx)
+ 
+ 	if (unlikely(tx->key->flags & KEY_FLAG_TAINTED))
+ 		return TX_DROP;
++	if (unlikely(!(tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
++		return TX_DROP;
+ 
+-	if (tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)
+-		info->control.hw_key = &tx->key->conf;
++	info->control.hw_key = &tx->key->conf;
+ 
+ 	return TX_CONTINUE;
+ }
+@@ -3761,6 +3763,10 @@ ieee80211_xmit_fast_finish(struct ieee80211_sub_if_data *sdata,
+ 	struct ieee80211_hdr *hdr = (void *)skb->data;
+ 	u8 tid = IEEE80211_NUM_TIDS;
+ 
++	/* no software crypto here, and a key can leave hardware later */
++	if (unlikely(key && !(key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
++		return TX_DROP;
++
+ 	if (!ieee80211_hw_check(&tx->local->hw, HAS_RATE_CONTROL) &&
+ 	    ieee80211_tx_h_rate_ctrl(tx) != TX_CONTINUE)
+ 		return TX_DROP;

@@ -29,7 +29,7 @@ json_add_object pon_data
 
 board="$(board_name)"
 case "$board" in
-fiberhome,hg5382a|fiberhome,hg5585f-ct|fiberhome,hg5385f-ct|fiberhome,hg5585f-cu)
+fiberhome,hg5382a|fiberhome,hg5585f-ct|fiberhome,hg5585f-cu)
 	pon_data_target factory ubi 1048576
 	;;
 znxt,zn504xg-d|znxt,zn515xg-d|unionman,ung00a)
@@ -50,7 +50,6 @@ gemtek,xg2010g)
 	pon_data_target factory ubi 2097152
 	;;
 fiberhome,hg5380a-ubi|fiberhome,hg5580a-ubi)
-	pon_data_target bosa ubi 380928
 	pon_data_target ri ubi 380928
 	;;
 nokia,xg-040g-md-ubi|nokia,xg-040g-tf-ubi|nokia,xg-040g-mf-ubi)

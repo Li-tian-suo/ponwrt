@@ -11,9 +11,7 @@
 		serial0 = &uart1;
 	};
 
-	chosen {
-		rootdisk = <&ubi_fit>;
-		bootargs = "console=ttyS0,115200 earlycon swiotlb=noforce rootwait";
+	fh_chosen: chosen {
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -86,87 +84,7 @@
 	pinctrl-0 = <&spi_pins>;
 };
 
-&spi_nand {
-	status = "okay";
-	partitions: partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-		partition@0 {
-			label = "bl2";
-			reg = <0x0 0x20000>;
-			read-only;
-		};
-
-		partition@20000 {
-			label = "ubi";
-			reg = <0x20000 0xe6e0000>;
-			compatible = "linux,ubi";
-			volumes {
-				ubi-volume-bosa {
-					volname = "bosa";
-					nvmem-layout {
-						compatible = "fixed-layout";
-						#address-cells = <1>;
-						#size-cells = <1>;
-						bosa_calibration: calibration@0 {
-							reg = <0x0 0x800>;
-						};
-					};
-
-				};
-
-				ubi-volume-ri {
-					volname = "ri";
-					nvmem-layout {
-						compatible = "fixed-layout";
-						#address-cells = <1>;
-						#size-cells = <1>;
-						fh_base_mac: mac-address@0 {
-							reg = <0x0 0x6>;
-						};
-
-						fh_lan_mac: mac-address@6 {
-							reg = <0x6 0x6>;
-						};
-
-						fh_pon_serial: pon-serial@c {
-							reg = <0xc 0x8>;
-						};
-
-						fh_pon_mac: mac-address@14 {
-							reg = <0x14 0x6>;
-						};
-					};
-
-				};
-
-				ubi_fit: ubi-volume-fit {
-					volname = "fit";
-				};
-			};
-
-		};
-
-		partition@e700000 {
-			label = "factory";
-			reg = <0xe700000 0x500000>;
-			read-only;
-		};
-
-		partition@ec00000 {
-			label = "bosacal";
-			reg = <0xec00000 0x20000>;
-			read-only;
-		};
-
-		partition@ec20000 {
-			label = "identity";
-			reg = <0xec20000 0x20000>;
-			read-only;
-		};
-	};
-};
+#include "an758x-fiberhome-hg5580a-ubi-parts.dtsi"
 
 &i2c0 {
 	status = "okay";

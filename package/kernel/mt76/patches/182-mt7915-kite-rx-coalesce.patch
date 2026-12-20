@@ -1,0 +1,74 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -385,6 +385,7 @@
+ 	enum mt76_rxq_id qid = MT_RXQ_NPU0 + q->local_band;
+ 	bool is_98k = airoha_npu_is_mt7916_rx_only(npu);
+ 	bool is_kite = airoha_npu_is_mt7916_kite(npu);
++	unsigned int word2[3] = {}, packets = 0;
+ 	int done = 0;
+ 	s64 max;
+ 
+@@ -410,7 +411,7 @@
+ 			info = READ_ONCE(desc->info);
+ 			vendor = READ_ONCE(desc->vendor);
+ 			if (is_kite)
+-				atomic64_inc(&q->kite_word2[min_t(u32, vendor, 2)]);
++				word2[min_t(u32, vendor, 2)]++;
+ 			if (sync_len && !q->shared_desc)
+ 				dma_sync_single_for_cpu(npu->dev,
+ 							q->page_dma[q->head],
+@@ -427,7 +428,7 @@
+ 				u32 rx_info = is_98k ? info : (is_kite ? 0 : vendor);
+ 
+ 				memset(skb->cb, 0, sizeof(skb->cb));
+-				atomic64_inc(&q->packets);
++				packets++;
+ 				mt7915_queue_rx_skb(&dev->mt76, qid, skb, &rx_info);
+ 			} else {
+ 				if (skb)
+@@ -446,10 +447,20 @@
+ 		dma_wmb();
+ 		WRITE_ONCE(desc->ctrl, 0);
+ 		q->head = (q->head + 1) % MT7915_NPU_DESC_NUM;
+-		atomic64_inc(&q->descriptors);
+ 		done++;
+ 	}
+ 
++	if (done) {
++		int i;
++
++		atomic64_add(done, &q->descriptors);
++		atomic64_add(packets, &q->packets);
++		if (is_kite)
++			for (i = 0; i < ARRAY_SIZE(word2); i++)
++				if (word2[i])
++					atomic64_add(word2[i], &q->kite_word2[i]);
++	}
++
+ 	if (done == budget)
+ 		atomic64_inc(&q->napi_budget_full);
+ 	max = atomic64_read(&q->napi_max_batch);
+@@ -617,6 +628,10 @@
+ 	dev->npu = NULL;
+ }
+ 
++static bool kite_rx_coalesce = true;
++module_param(kite_rx_coalesce, bool, 0444);
++MODULE_PARM_DESC(kite_rx_coalesce, "Use software IRQ coalescing for Kite RX");
++
+ static bool npu_enable = true;
+ module_param(npu_enable, bool, 0644);
+ MODULE_PARM_DESC(npu_enable,
+@@ -741,6 +756,12 @@
+ 		goto cleanup;
+ 	}
+ 
++	/* This private netdev owns both NAPI instances. Configure it before
++	 * netif_napi_add() copies the defaults into each queue.
++	 */
++	if (airoha_npu_is_mt7916_kite(npu) && kite_rx_coalesce)
++		netdev_sw_irq_coalesce_default_on(priv->napi_dev);
++
+ 	/* Kite uses the DT-reserved BA pool published by the NPU driver. */
+ 	if (!is_98k && !airoha_npu_is_mt7916_kite(npu)) {
+ 		mutex_lock(&mt7915_npu_lock);

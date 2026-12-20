@@ -58,7 +58,7 @@ Signed-off-by: Bohdan Chubuk <chbgdn@gmail.com>
  #include <linux/netfilter/nf_tables.h>
  #include <net/ip.h>
 @@ -290,3 +293,128 @@ int nft_flow_route(const struct nft_pkti
- 	return 0;
+ 	return -ENOENT;
  }
  EXPORT_SYMBOL_GPL(nft_flow_route);
 +
@@ -102,8 +102,8 @@ Signed-off-by: Bohdan Chubuk <chbgdn@gmail.com>
 +	if (dev_fill_bridge_path(&ctx, &stack) < 0)
 +		return -1;
 +
-+	nft_dev_path_info(&stack, &info, dst_ha, &ft->data);
-+
++	if (nft_dev_path_info(&stack, &info, dst_ha, &ft->data) < 0)
++		return -1;
 +	if (!info.indev || info.indev != dst_dev)
 +		return -1;
 +

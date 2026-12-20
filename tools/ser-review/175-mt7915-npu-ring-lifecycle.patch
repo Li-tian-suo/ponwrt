@@ -1,0 +1,267 @@
+Subject: [PATCH CANDIDATE] mt7915: Validate NPU rings and serialize IRQ rearm with stop
+
+Source: 175-mt7915-preflight-npu-rings.patch
+SHA256: 3096600c468575b7fb3016698072bceea8f7ccf0ffdaf7d266374e7c36115c87
+Check the shared host adapter layout and active base/count,
+order descriptor updates before reuse and share the initial publication
+sequence. Do not infer compatibility with another firmware ABI.
+
+Source: 176-mt7915-serialize-npu-irq-rearm.patch
+SHA256: c88d9d9285aedaacba0d0f9eaab1f478c3776ece6fb96dd2d11c73d2661a1fe9
+Hold the rearm lock only around the mask operation. Wait for
+post-completion RCU readers before a new generation or queue release.
+Keep zero-budget polls away from RX and host adapter writes.
+
+Replaces both sources. Reverse in descending series order.
+
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index f578659..1ffc23b 100644
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -44,6 +44,10 @@ struct mt7915_npu_desc {
+ 	u64 cookie;
+ } __packed;
+ 
++static_assert(sizeof(struct mt7915_npu_desc) * MT7915_NPU_DESC_NUM ==
++	      AIROHA_NPU_HOSTADPT_RING_BYTES);
++static_assert(MT7915_NPU_BUF_SIZE == AIROHA_NPU_HOSTADPT_BUF_SIZE);
++
+ struct mt7915_npu_queue {
+ 	struct mt7915_dev *dev;
+ 	struct napi_struct napi;
+@@ -66,6 +70,8 @@ struct mt7915_npu_queue {
+ 	bool napi_added;
+ 	bool irq_added;
+ 	bool napi_enabled;
++	spinlock_t rearm_lock;
++	bool rearm;
+ 	bool shared_desc;
+ 	atomic64_t interrupts;
+ 	atomic64_t descriptors;
+@@ -362,6 +368,9 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 	int done = 0;
+ 	s64 max;
+ 
++	if (!budget)
++		return 0;
++
+ 	atomic64_inc(&q->napi_polls);
+ 	rcu_read_lock();
+ 	while (done < budget) {
+@@ -434,8 +443,12 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 	dma_wmb();
+ 	regmap_write(npu->regmap, q->regs + 0xc, q->head);
+ 	mt76_rx_poll_complete(&dev->mt76, qid, napi);
+-	if (done < budget && napi_complete_done(napi, done))
+-		airoha_npu_wlan_enable_irq(npu, q->band);
++	if (done < budget && napi_complete_done(napi, done)) {
++		spin_lock_bh(&q->rearm_lock);
++		if (q->rearm)
++			airoha_npu_wlan_enable_irq(npu, q->band);
++		spin_unlock_bh(&q->rearm_lock);
++	}
+ 	rcu_read_unlock();
+ 
+ 	return done;
+@@ -474,17 +487,18 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
+ 		if (!(priv->band_mask & BIT(i)))
+ 			continue;
+ 		/* A probe failure before queue setup must not mask another consumer. */
+-		if (!q->dev && !priv->published)
++		if (!q->dev)
+ 			continue;
++		spin_lock_bh(&q->rearm_lock);
++		q->rearm = false;
+ 		airoha_npu_wlan_disable_irq(priv->npu, q->band);
++		spin_unlock_bh(&q->rearm_lock);
+ 		if (q->irq_added)
+ 			synchronize_irq(q->irq);
+ 		if (q->napi_enabled) {
+ 			napi_disable(&q->napi);
+ 			q->napi_enabled = false;
+ 		}
+-		/* A poll completing concurrently with stop must leave IRQs masked. */
+-		airoha_npu_wlan_disable_irq(priv->npu, q->band);
+ 		if (!priv->published)
+ 			continue;
+ 		if (airoha_npu_is_mt7916_rx_only(priv->npu))
+@@ -498,8 +512,15 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
+ 		if (ret && !err)
+ 			err = ret;
+ 	}
++	/* Poll holds rcu_read_lock through its post-completion IRQ access.
++	 * Drain it before freeing the queue or allowing a new generation.
++	 */
++	if (priv->published)
++		synchronize_rcu();
++	spin_lock_bh(&mt7915_intra_lock);
+ 	priv->started = false;
+ 	priv->direct = false;
++	spin_unlock_bh(&mt7915_intra_lock);
+ 	/* A failed stop leaves descriptor ownership unknown, including on 98K. */
+ 	if (priv->published && (err || !airoha_npu_is_mt7916_rx_only(priv->npu)))
+ 		priv->retired = true;
+@@ -581,7 +602,6 @@ void mt7915_npu_cleanup(struct mt7915_dev *dev)
+ 	if (priv->ppe)
+ 		airoha_ppe_put_dev(priv->ppe);
+ 	kvfree(priv);
+-	dev->npu = NULL;
+ }
+ 
+ static bool npu_enable = true;
+@@ -733,6 +753,7 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 
+ 		if (!(priv->band_mask & BIT(i)))
+ 			continue;
++		spin_lock_init(&q->rearm_lock);
+ 		q->dev = dev;
+ 		q->regs = airoha_npu_wlan_get_queue_addr(npu, q->band, false);
+ 		q->irq = npu->irqs[q->band];
+@@ -925,6 +946,8 @@ int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+ int mt7915_npu_start(struct mt7915_dev *dev)
+ {
+ 	struct mt7915_npu *priv = dev->npu;
++	u32 base[ARRAY_SIZE(priv->q)] = {};
++	u32 producer[ARRAY_SIZE(priv->q)] = {};
+ 	int i, err;
+ 
+ 	if (!priv)
+@@ -934,73 +957,72 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 	if (priv->retired)
+ 		return -ESHUTDOWN;
+ 
++	/* Validate both bands before modifying either ring. In particular,
++	 * a missing second radio descriptor must not strand a live DMA base.
++	 */
+ 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
+ 		struct mt7915_npu_queue *q = &priv->q[i];
+-		bool is_98k = airoha_npu_is_mt7916_rx_only(priv->npu);
+-		u32 producer = 0, base = 0;
++		u32 count;
+ 
+ 		if (!(priv->band_mask & BIT(i)))
+ 			continue;
+-		if (!q->radio_desc) {
+-			if (!is_98k)
+-				return -EINVAL;
+-			err = -EINVAL;
++		if (!q->radio_desc)
++			return -EINVAL;
++		if (!q->shared_desc)
++			continue;
++
++		err = regmap_read(priv->npu->regmap, q->regs, &base[i]);
++		if (err)
++			goto ring_error;
++		if (!base[i])
++			continue;
++		err = regmap_read(priv->npu->regmap, q->regs + 4, &count);
++		if (err)
++			goto ring_error;
++		if (base[i] != lower_32_bits(q->desc_dma) ||
++		    count != MT7915_NPU_DESC_NUM) {
++			err = -EBUSY;
+ 			goto ring_error;
+ 		}
+-		if (is_98k) {
+-			err = regmap_read(priv->npu->regmap, q->regs + 8, &producer);
+-			if (err)
+-				goto ring_error;
+-			err = regmap_read(priv->npu->regmap, q->regs, &base);
+-			if (err)
+-				goto ring_error;
+-			if (!base)
+-				producer = 0;
+-		}
+-		q->head = producer % MT7915_NPU_DESC_NUM;
++		err = regmap_read(priv->npu->regmap, q->regs + 8, &producer[i]);
++		if (err)
++			goto ring_error;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
++		struct mt7915_npu_queue *q = &priv->q[i];
++
++		if (!(priv->band_mask & BIT(i)))
++			continue;
++		q->head = producer[i] % MT7915_NPU_DESC_NUM;
+ 		mt7915_npu_drop_partial(q);
+ 		for (int j = 0; j < MT7915_NPU_DESC_NUM; j++) {
+ 			q->desc[j].ctrl = 0;
+ 			q->desc[j].info = 0;
+ 			q->desc[j].vendor = 0;
+ 		}
+-		if (is_98k) {
+-			if (!base) {
+-				err = regmap_write(priv->npu->regmap, q->regs + 4,
+-						   MT7915_NPU_DESC_NUM);
+-				if (err)
+-					goto ring_error;
+-				err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
+-				if (err)
+-					goto ring_error;
+-				err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
+-				if (err)
+-					goto ring_error;
+-				dma_wmb();
+-				err = regmap_write(priv->npu->regmap, q->regs,
+-						   lower_32_bits(q->desc_dma));
+-			} else {
+-				err = regmap_write(priv->npu->regmap, q->regs + 0xc, q->head);
+-			}
+-			if (err)
+-				goto ring_error;
+-		} else {
+-			err = regmap_write(priv->npu->regmap, q->regs + 4,
+-					   MT7915_NPU_DESC_NUM);
+-			if (err)
+-				goto ring_error;
+-			err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
+-			if (err)
+-				goto ring_error;
+-			err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
+-			if (err)
+-				goto ring_error;
+-			dma_wmb();
+-			err = regmap_write(priv->npu->regmap, q->regs,
+-					   lower_32_bits(q->desc_dma));
++		/* Order the descriptor reset before either form of publication. */
++		dma_wmb();
++		if (base[i]) {
++			err = regmap_write(priv->npu->regmap, q->regs + 0xc, q->head);
+ 			if (err)
+ 				goto ring_error;
++			continue;
+ 		}
++		err = regmap_write(priv->npu->regmap, q->regs + 4,
++				   MT7915_NPU_DESC_NUM);
++		if (err)
++			goto ring_error;
++		err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
++		if (err)
++			goto ring_error;
++		err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
++		if (err)
++			goto ring_error;
++		err = regmap_write(priv->npu->regmap, q->regs,
++				   lower_32_bits(q->desc_dma));
++		if (err)
++			goto ring_error;
+ 	}
+ 
+ 	/* Publish both hostadpt ring bases before sending NPU_INIT_DONE so
+@@ -1028,10 +1050,13 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 			mt7915_npu_stop(dev);
+ 			return err;
+ 		}
++		spin_lock_bh(&q->rearm_lock);
++		q->rearm = true;
+ 		airoha_npu_wlan_enable_irq(priv->npu, q->band);
++		spin_unlock_bh(&q->rearm_lock);
+ 	}
+-	priv->direct = true;
+ 	spin_lock_bh(&mt7915_intra_lock);
++	priv->direct = true;
+ 	priv->intra_blocked = false;
+ 	priv->started = true;
+ 	spin_unlock_bh(&mt7915_intra_lock);

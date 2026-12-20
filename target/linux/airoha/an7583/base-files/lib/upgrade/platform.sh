@@ -4,7 +4,7 @@ REQUIRE_IMAGE_METADATA=1
 
 airoha_require_ubi_layout()
 {
-	local ubidev volume fip_volume
+	local ubidev volume volume_dev fip_volume fip_bytes
 
 	ubidev="$(nand_find_ubi ubi)"
 	[ -n "$ubidev" ] || {
@@ -13,14 +13,22 @@ airoha_require_ubi_layout()
 	}
 
 	for volume in fip ubootenv ubootenv2 "$@"; do
-		if [ -z "$(nand_find_volume "$ubidev" "$volume")" ]; then
+		volume_dev="$(nand_find_volume "$ubidev" "$volume")"
+		if [ -z "$volume_dev" ]; then
 			echo "UBI base volume $volume is missing; repair the layout from U-Boot recovery."
 			return 1
 		fi
 	done
 
 	fip_volume="$(nand_find_volume "$ubidev" fip)"
-	[ "$(cat "/sys/class/ubi/$fip_volume/data_bytes")" -gt 0 ] || {
+	fip_bytes="$(cat "/sys/class/ubi/$fip_volume/data_bytes" 2>/dev/null)"
+	case "$fip_bytes" in
+		""|*[!0-9]*)
+			echo "Cannot read the FIP volume size; repair the layout from U-Boot recovery."
+			return 1
+			;;
+	esac
+	[ "$fip_bytes" -gt 0 ] || {
 		echo "The fip volume does not contain BL31/U-Boot; install the boot chain first."
 		return 1
 	}
@@ -37,9 +45,9 @@ platform_check_image() {
 	local board=$(board_name)
 
 	case "$board" in
+	nokia,xg-040g-mf-ubi|\
 	fiberhome,hg5380a-ubi|\
-	fiberhome,hg5580a-ubi|\
-	nokia,xg-040g-mf-ubi)
+	fiberhome,hg5580a-ubi)
 		fit_check_image "$1"
 		return $?
 		;;
@@ -57,7 +65,10 @@ platform_do_upgrade() {
 
 	case "$board" in
 	fiberhome,hg5380a-ubi|\
-	fiberhome,hg5580a-ubi|\
+	fiberhome,hg5580a-ubi)
+		# FiberHome calibration is in the dedicated read-only bosacal partition.
+		airoha_require_ubi_layout ri && fit_do_upgrade "$1"
+		;;
 	nokia,xg-040g-mf-ubi)
 		airoha_require_ubi_layout bosa ri && fit_do_upgrade "$1"
 		;;
