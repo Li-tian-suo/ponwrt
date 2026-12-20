@@ -11,6 +11,19 @@ ROW = "core=0 BOOT_BASE=0x84000000 PC=0x84000100\n"
 
 
 class ProfilerTests(unittest.TestCase):
+    def test_group_intervals(self):
+        def frame(t, pcs, boot=1):
+            status = ''.join(f'core={i} BOOT_BASE=0x{boot:x} PC=0x{pc:x}\n'
+                             for i, pc in enumerate(pcs, 4))
+            return json.dumps(dict(monotonic_s=t, status=status))
+
+        result = analyze([frame(0, [0]*3), frame(1, [0]*3), frame(3, [1,0,0]),
+                          frame(6, [1]*3), frame(10, [0]*3), frame(12, [0]),
+                          frame(13, [1]*3), frame(14, [0]*3, 2)])
+        self.assertEqual(result['cores_456'], dict(
+            intervals_by_changed_pc_count=[1, 1, 1, 1], skipped_intervals=3))
+        self.assertEqual(result['interval_s'], dict(min=1, max=4, mean=2))
+
     def test_discover(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

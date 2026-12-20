@@ -1,0 +1,105 @@
+Subject: [PATCH CANDIDATE] mt7915: serialize NPU poll IRQ rearm against stop
+
+After 175. Hold the rearm lock only around the mask operation. Wait for
+post-completion RCU readers before a new generation or queue release.
+Keep zero-budget polls away from RX and host adapter writes.
+
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index e3ce6e2..1ffc23b 100644
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -70,6 +70,8 @@ struct mt7915_npu_queue {
+ 	bool napi_added;
+ 	bool irq_added;
+ 	bool napi_enabled;
++	spinlock_t rearm_lock;
++	bool rearm;
+ 	bool shared_desc;
+ 	atomic64_t interrupts;
+ 	atomic64_t descriptors;
+@@ -366,6 +368,9 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 	int done = 0;
+ 	s64 max;
+ 
++	if (!budget)
++		return 0;
++
+ 	atomic64_inc(&q->napi_polls);
+ 	rcu_read_lock();
+ 	while (done < budget) {
+@@ -438,8 +443,12 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 	dma_wmb();
+ 	regmap_write(npu->regmap, q->regs + 0xc, q->head);
+ 	mt76_rx_poll_complete(&dev->mt76, qid, napi);
+-	if (done < budget && napi_complete_done(napi, done))
+-		airoha_npu_wlan_enable_irq(npu, q->band);
++	if (done < budget && napi_complete_done(napi, done)) {
++		spin_lock_bh(&q->rearm_lock);
++		if (q->rearm)
++			airoha_npu_wlan_enable_irq(npu, q->band);
++		spin_unlock_bh(&q->rearm_lock);
++	}
+ 	rcu_read_unlock();
+ 
+ 	return done;
+@@ -478,17 +487,18 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
+ 		if (!(priv->band_mask & BIT(i)))
+ 			continue;
+ 		/* A probe failure before queue setup must not mask another consumer. */
+-		if (!q->dev && !priv->published)
++		if (!q->dev)
+ 			continue;
++		spin_lock_bh(&q->rearm_lock);
++		q->rearm = false;
+ 		airoha_npu_wlan_disable_irq(priv->npu, q->band);
++		spin_unlock_bh(&q->rearm_lock);
+ 		if (q->irq_added)
+ 			synchronize_irq(q->irq);
+ 		if (q->napi_enabled) {
+ 			napi_disable(&q->napi);
+ 			q->napi_enabled = false;
+ 		}
+-		/* A poll completing concurrently with stop must leave IRQs masked. */
+-		airoha_npu_wlan_disable_irq(priv->npu, q->band);
+ 		if (!priv->published)
+ 			continue;
+ 		if (airoha_npu_is_mt7916_rx_only(priv->npu))
+@@ -502,8 +512,15 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
+ 		if (ret && !err)
+ 			err = ret;
+ 	}
++	/* Poll holds rcu_read_lock through its post-completion IRQ access.
++	 * Drain it before freeing the queue or allowing a new generation.
++	 */
++	if (priv->published)
++		synchronize_rcu();
++	spin_lock_bh(&mt7915_intra_lock);
+ 	priv->started = false;
+ 	priv->direct = false;
++	spin_unlock_bh(&mt7915_intra_lock);
+ 	/* A failed stop leaves descriptor ownership unknown, including on 98K. */
+ 	if (priv->published && (err || !airoha_npu_is_mt7916_rx_only(priv->npu)))
+ 		priv->retired = true;
+@@ -736,6 +753,7 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 
+ 		if (!(priv->band_mask & BIT(i)))
+ 			continue;
++		spin_lock_init(&q->rearm_lock);
+ 		q->dev = dev;
+ 		q->regs = airoha_npu_wlan_get_queue_addr(npu, q->band, false);
+ 		q->irq = npu->irqs[q->band];
+@@ -1032,10 +1050,13 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 			mt7915_npu_stop(dev);
+ 			return err;
+ 		}
++		spin_lock_bh(&q->rearm_lock);
++		q->rearm = true;
+ 		airoha_npu_wlan_enable_irq(priv->npu, q->band);
++		spin_unlock_bh(&q->rearm_lock);
+ 	}
+-	priv->direct = true;
+ 	spin_lock_bh(&mt7915_intra_lock);
++	priv->direct = true;
+ 	priv->intra_blocked = false;
+ 	priv->started = true;
+ 	spin_unlock_bh(&mt7915_intra_lock);

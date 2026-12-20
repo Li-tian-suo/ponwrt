@@ -1,0 +1,238 @@
+Subject: [PATCH CANDIDATE] nft-fullcone: balance notifier lifetime and drain mappings
+
+For nft-fullcone 07d93b626ce5ea885cd16f9ab07fac3213c355d9 after 010-012.
+Global tables allow one active network namespace. A second gets EBUSY.
+Validate namespace turnover and UDP load before enabling.
+
+diff --git a/src/nf_nat_fullcone.c b/src/nf_nat_fullcone.c
+index 7ea9d29..f0f73b2 100644
+--- a/src/nf_nat_fullcone.c
++++ b/src/nf_nat_fullcone.c
+@@ -490,7 +490,7 @@ static struct nat_mapping6 *allocate_mapping6(const union nf_inet_addr
+ 
+ 	p_new = kmalloc(sizeof(struct nat_mapping6), GFP_ATOMIC);
+ 	if (p_new == NULL) {
+-		pr_err("kmalloc() for allocate_mapping6 failed.\n");
++		pr_err_ratelimited("kmalloc() for allocate_mapping6 failed.\n");
+ 		return NULL;
+ 	}
+ 	p_new->addr = *addr;
+@@ -521,7 +521,7 @@ static struct nat_mapping *allocate_mapping(const __be32 int_addr,
+ 
+ 	p_new = kmalloc(sizeof(struct nat_mapping), GFP_ATOMIC);
+ 	if (p_new == NULL) {
+-		pr_err("kmalloc() for allocate_mapping failed.\n");
++		pr_err_ratelimited("kmalloc() for allocate_mapping failed.\n");
+ 		return NULL;
+ 	}
+ 	p_new->addr = addr;
+@@ -559,7 +559,7 @@ static void add_original_tuple_to_mapping6(struct nat_mapping6 *mapping, const s
+ 
+ 	item = kmalloc(sizeof(struct nat_mapping_original_tuple), GFP_ATOMIC);
+ 	if (item == NULL) {
+-		pr_err("kmalloc() for add_original_tuple_to_mapping6 failed.\n");
++		pr_err_ratelimited("kmalloc() for add_original_tuple_to_mapping6 failed.\n");
+ 		return;
+ 	}
+ 	item->mapping = mapping;
+@@ -583,7 +583,7 @@ static void add_original_tuple_to_mapping(struct nat_mapping *mapping, const str
+ 
+ 	item = kmalloc(sizeof(struct nat_mapping_original_tuple), GFP_ATOMIC);
+ 	if (item == NULL) {
+-		pr_err("kmalloc() for add_original_tuple_to_mapping failed.\n");
++		pr_err_ratelimited("kmalloc() for add_original_tuple_to_mapping failed.\n");
+ 		return;
+ 	}
+ 	item->mapping = mapping;
+@@ -1155,22 +1155,26 @@ void nf_nat_fullcone_destroy_mappings(void)
+ 	struct hlist_node *tmp;
+ 	int i;
+ 
+-	spin_lock_bh(&fullconenat_lock);
+-
+-	hash_for_each_safe(mapping_table_by_ext_port, i, tmp, p_current, node_by_ext_port) {
+-		kill_mapping(p_current);
++	for (i = 0; i < HASH_SIZE(mapping_table_by_ext_port); i++) {
++		spin_lock_bh(&fullconenat_lock);
++		hlist_for_each_entry_safe(p_current, tmp, &mapping_table_by_ext_port[i],
++					  node_by_ext_port)
++			kill_mapping(p_current);
++		spin_unlock_bh(&fullconenat_lock);
++		if (!(i & 63))
++			cond_resched();
+ 	}
+ 
+-	spin_unlock_bh(&fullconenat_lock);
+-
+ #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+-	spin_lock_bh(&fullconenat6_lock);
+-
+-	hash_for_each_safe(mapping6_table_by_ext_port, i, tmp, p6_current, node_by_ext_port) {
+-		kill_mapping6(p6_current);
++	for (i = 0; i < HASH_SIZE(mapping6_table_by_ext_port); i++) {
++		spin_lock_bh(&fullconenat6_lock);
++		hlist_for_each_entry_safe(p6_current, tmp, &mapping6_table_by_ext_port[i],
++					  node_by_ext_port)
++			kill_mapping6(p6_current);
++		spin_unlock_bh(&fullconenat6_lock);
++		if (!(i & 63))
++			cond_resched();
+ 	}
+-
+-	spin_unlock_bh(&fullconenat6_lock);
+ #endif
+ }
+ 
+@@ -1561,6 +1565,11 @@ static unsigned int nf_nat_handle_postrouting(u8 nfproto, struct sk_buff *skb, u
+ 		}
+ 		if (likely(mapping != NULL)) {
+ 			add_original_tuple_to_mapping(mapping, ct_tuple_origin);
++			/* The first tuple allocation can fail after hash insertion. */
++			if (!mapping->refer_count) {
++				kill_mapping(mapping);
++				goto unlock;
++			}
+ 			pr_debug
+ 			    (" OUTBOUND: refer_count for mapping at ext_port %d is now %d\n",
+ 			     mapping->port, mapping->refer_count);
+@@ -1572,6 +1581,11 @@ static unsigned int nf_nat_handle_postrouting(u8 nfproto, struct sk_buff *skb, u
+ 		}
+ 		if (likely(mapping_6 != NULL)) {
+ 			add_original_tuple_to_mapping6(mapping_6, ct_tuple_origin);
++			/* The first tuple allocation can fail after hash insertion. */
++			if (!mapping_6->refer_count) {
++				kill_mapping6(mapping_6);
++				goto unlock;
++			}
+ 			pr_debug
+ 			    ("OUTBOUND: refer_count for mapping at ext_port %d is now %d\n",
+ 			     mapping_6->port, mapping_6->refer_count);
+diff --git a/src/nft_ext_fullcone.c b/src/nft_ext_fullcone.c
+index ee5e24d..c319d06 100644
+--- a/src/nft_ext_fullcone.c
++++ b/src/nft_ext_fullcone.c
+@@ -11,7 +11,6 @@
+  *   Massively rewrite the whole module, split the original code into library and nftables 'fullcone' expression module
+  */
+ #define pr_fmt(fmt) "fullcone " KBUILD_MODNAME ": " fmt
+-#define NF_FULLCONE_WORKQUEUE_NAME "fullcone " KBUILD_MODNAME ": wq"
+ 
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -41,10 +40,14 @@ struct nf_ct_event_notifier ct_event_notifier;
+ static DEFINE_MUTEX(nf_ct_net_event_lock);
+ int ct_event_notifier_registered = 0;
+ 
+-int module_refer_count = 0;
++static unsigned int module_refer_count;
++/* Mapping tables and the notifier are shared. The first expression
++ * owns them until its namespace's last expression has drained GC.
++ */
++static struct net *mapping_net;
+ 
+ static void gc_worker(struct work_struct *work);
+-static struct workqueue_struct *wq __read_mostly = NULL;
++
+ static DECLARE_DELAYED_WORK(gc_worker_wk, gc_worker);
+ 
+ static void gc_worker(struct work_struct *work)
+@@ -108,8 +111,7 @@ static int ct_event_cb(unsigned int events, struct nf_ct_event *item)
+ 
+ 	nf_nat_fullcone_dying_tuple_list_add(&(dying_tuple_item->list));
+ 
+-	if (wq != NULL)
+-		queue_delayed_work(wq, &gc_worker_wk, msecs_to_jiffies(100));
++	schedule_delayed_work(&gc_worker_wk, msecs_to_jiffies(100));
+ 
+ 	return 0;
+ }
+@@ -169,12 +171,20 @@ static int nft_fullcone_init(const struct nft_ctx *ctx, const struct nft_expr *e
+ 	}
+ 
+ 	err = nf_ct_netns_get(ctx->net, ctx->family);
++	if (err)
++		return err;
+ 
+ 	mutex_lock(&nf_ct_net_event_lock);
++	if (mapping_net && mapping_net != ctx->net) {
++		mutex_unlock(&nf_ct_net_event_lock);
++		nf_ct_netns_put(ctx->net, ctx->family);
++		return -EBUSY;
++	}
++	mapping_net = ctx->net;
+ 
+ 	module_refer_count++;
+ 
+-	pr_debug("nft_fullcone_init(): module_refer_count is now %d\n", module_refer_count);
++	pr_debug("nft_fullcone_init(): module_refer_count is now %u\n", module_refer_count);
+ 
+ 	if (module_refer_count == 1) {
+ #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
+@@ -187,9 +197,10 @@ static int nft_fullcone_init(const struct nft_ctx *ctx, const struct nft_expr *e
+ #endif
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
+-		if (!READ_ONCE(ctx->net->ct.nf_conntrack_event_cb)) {
++		if (rcu_access_pointer(ctx->net->ct.nf_conntrack_event_cb))
++			register_ct_notifier_ret = -EBUSY;
++		else
+ 			nf_conntrack_register_notifier(ctx->net, &ct_event_notifier);
+-		}
+ #else
+ 		register_ct_notifier_ret = nf_conntrack_register_notifier(ctx->net, &ct_event_notifier);
+ #endif
+@@ -274,12 +285,15 @@ static void nft_fullcone_common_destory(const struct nft_ctx *ctx)
+ 
+ 	module_refer_count--;
+ 
+-	pr_debug("nft_fullcone_common_destory(): module_refer_count is now %d\n", module_refer_count);
++	pr_debug("nft_fullcone_common_destory(): module_refer_count is now %u\n", module_refer_count);
+ 
+ 	if (module_refer_count == 0) {
+ 		if (ct_event_notifier_registered) {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
+-			nf_conntrack_unregister_notifier(ctx->net);
++			if (rcu_access_pointer(ctx->net->ct.nf_conntrack_event_cb) ==
++			    &ct_event_notifier)
++				nf_conntrack_unregister_notifier(ctx->net);
++			synchronize_rcu();
+ #else
+ 			nf_conntrack_unregister_notifier(ctx->net, &ct_event_notifier);
+ #endif
+@@ -288,6 +302,10 @@ static void nft_fullcone_common_destory(const struct nft_ctx *ctx)
+ 			pr_debug("nft_fullcone_common_destory(): ct_event_notifier unregistered\n");
+ 
+ 		}
++		cancel_delayed_work_sync(&gc_worker_wk);
++		nf_nat_fullcone_handle_dying_tuples();
++		nf_nat_fullcone_destroy_mappings();
++		mapping_net = NULL;
+ 	}
+ 
+ 	mutex_unlock(&nf_ct_net_event_lock);
+@@ -459,11 +477,6 @@ static int __init nft_fullcone_module_init(void)
+ 		return ret;
+ 	}
+ 
+-	wq = create_singlethread_workqueue(NF_FULLCONE_WORKQUEUE_NAME);
+-	if (wq == NULL) {
+-		pr_err("failed to create workqueue %s\n", NF_FULLCONE_WORKQUEUE_NAME);
+-	}
+-
+ 	return ret;
+ }
+ 
+@@ -473,12 +486,7 @@ static void __exit nft_fullcone_module_exit(void)
+ 	nft_fullcone_module_exit_inet();
+ 	nft_unregister_expr(&nft_fullcone_ipv4_type);
+ 
+-	if (wq) {
+-		cancel_delayed_work_sync(&gc_worker_wk);
+-		flush_workqueue(wq);
+-		destroy_workqueue(wq);
+-	}
+-
++	cancel_delayed_work_sync(&gc_worker_wk);
+ 	nf_nat_fullcone_handle_dying_tuples();
+ 	nf_nat_fullcone_destroy_mappings();
+ }

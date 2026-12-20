@@ -1,0 +1,162 @@
+Subject: [PATCH CANDIDATE] mt7915: validate both NPU RX rings before publishing DMA addresses
+
+After 174. Check the shared host adapter layout and active base/count,
+order descriptor updates before reuse and share the initial publication
+sequence. Do not infer compatibility with another firmware ABI.
+
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index f578659..e3ce6e2 100644
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -44,6 +44,10 @@ struct mt7915_npu_desc {
+ 	u64 cookie;
+ } __packed;
+ 
++static_assert(sizeof(struct mt7915_npu_desc) * MT7915_NPU_DESC_NUM ==
++	      AIROHA_NPU_HOSTADPT_RING_BYTES);
++static_assert(MT7915_NPU_BUF_SIZE == AIROHA_NPU_HOSTADPT_BUF_SIZE);
++
+ struct mt7915_npu_queue {
+ 	struct mt7915_dev *dev;
+ 	struct napi_struct napi;
+@@ -581,7 +585,6 @@ void mt7915_npu_cleanup(struct mt7915_dev *dev)
+ 	if (priv->ppe)
+ 		airoha_ppe_put_dev(priv->ppe);
+ 	kvfree(priv);
+-	dev->npu = NULL;
+ }
+ 
+ static bool npu_enable = true;
+@@ -925,6 +928,8 @@ int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+ int mt7915_npu_start(struct mt7915_dev *dev)
+ {
+ 	struct mt7915_npu *priv = dev->npu;
++	u32 base[ARRAY_SIZE(priv->q)] = {};
++	u32 producer[ARRAY_SIZE(priv->q)] = {};
+ 	int i, err;
+ 
+ 	if (!priv)
+@@ -934,73 +939,72 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 	if (priv->retired)
+ 		return -ESHUTDOWN;
+ 
++	/* Validate both bands before modifying either ring. In particular,
++	 * a missing second radio descriptor must not strand a live DMA base.
++	 */
+ 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
+ 		struct mt7915_npu_queue *q = &priv->q[i];
+-		bool is_98k = airoha_npu_is_mt7916_rx_only(priv->npu);
+-		u32 producer = 0, base = 0;
++		u32 count;
+ 
+ 		if (!(priv->band_mask & BIT(i)))
+ 			continue;
+-		if (!q->radio_desc) {
+-			if (!is_98k)
+-				return -EINVAL;
+-			err = -EINVAL;
++		if (!q->radio_desc)
++			return -EINVAL;
++		if (!q->shared_desc)
++			continue;
++
++		err = regmap_read(priv->npu->regmap, q->regs, &base[i]);
++		if (err)
++			goto ring_error;
++		if (!base[i])
++			continue;
++		err = regmap_read(priv->npu->regmap, q->regs + 4, &count);
++		if (err)
++			goto ring_error;
++		if (base[i] != lower_32_bits(q->desc_dma) ||
++		    count != MT7915_NPU_DESC_NUM) {
++			err = -EBUSY;
+ 			goto ring_error;
+ 		}
+-		if (is_98k) {
+-			err = regmap_read(priv->npu->regmap, q->regs + 8, &producer);
+-			if (err)
+-				goto ring_error;
+-			err = regmap_read(priv->npu->regmap, q->regs, &base);
+-			if (err)
+-				goto ring_error;
+-			if (!base)
+-				producer = 0;
+-		}
+-		q->head = producer % MT7915_NPU_DESC_NUM;
++		err = regmap_read(priv->npu->regmap, q->regs + 8, &producer[i]);
++		if (err)
++			goto ring_error;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
++		struct mt7915_npu_queue *q = &priv->q[i];
++
++		if (!(priv->band_mask & BIT(i)))
++			continue;
++		q->head = producer[i] % MT7915_NPU_DESC_NUM;
+ 		mt7915_npu_drop_partial(q);
+ 		for (int j = 0; j < MT7915_NPU_DESC_NUM; j++) {
+ 			q->desc[j].ctrl = 0;
+ 			q->desc[j].info = 0;
+ 			q->desc[j].vendor = 0;
+ 		}
+-		if (is_98k) {
+-			if (!base) {
+-				err = regmap_write(priv->npu->regmap, q->regs + 4,
+-						   MT7915_NPU_DESC_NUM);
+-				if (err)
+-					goto ring_error;
+-				err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
+-				if (err)
+-					goto ring_error;
+-				err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
+-				if (err)
+-					goto ring_error;
+-				dma_wmb();
+-				err = regmap_write(priv->npu->regmap, q->regs,
+-						   lower_32_bits(q->desc_dma));
+-			} else {
+-				err = regmap_write(priv->npu->regmap, q->regs + 0xc, q->head);
+-			}
+-			if (err)
+-				goto ring_error;
+-		} else {
+-			err = regmap_write(priv->npu->regmap, q->regs + 4,
+-					   MT7915_NPU_DESC_NUM);
+-			if (err)
+-				goto ring_error;
+-			err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
+-			if (err)
+-				goto ring_error;
+-			err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
+-			if (err)
+-				goto ring_error;
+-			dma_wmb();
+-			err = regmap_write(priv->npu->regmap, q->regs,
+-					   lower_32_bits(q->desc_dma));
++		/* Order the descriptor reset before either form of publication. */
++		dma_wmb();
++		if (base[i]) {
++			err = regmap_write(priv->npu->regmap, q->regs + 0xc, q->head);
+ 			if (err)
+ 				goto ring_error;
++			continue;
+ 		}
++		err = regmap_write(priv->npu->regmap, q->regs + 4,
++				   MT7915_NPU_DESC_NUM);
++		if (err)
++			goto ring_error;
++		err = regmap_write(priv->npu->regmap, q->regs + 8, 0);
++		if (err)
++			goto ring_error;
++		err = regmap_write(priv->npu->regmap, q->regs + 0xc, 0);
++		if (err)
++			goto ring_error;
++		err = regmap_write(priv->npu->regmap, q->regs,
++				   lower_32_bits(q->desc_dma));
++		if (err)
++			goto ring_error;
+ 	}
+ 
+ 	/* Publish both hostadpt ring bases before sending NPU_INIT_DONE so
