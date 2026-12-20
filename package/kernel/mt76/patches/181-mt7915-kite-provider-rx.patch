@@ -1,0 +1,411 @@
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index 85446e8..b999a50 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -569,7 +569,8 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
+ 
+ 		if (mt7915_npu_active(dev))
+ 			ret = mt7915_npu_rx_ring(dev, MT_RXQ_MAIN,
+-						MT7915_NPU_RX_RING_SIZE,
++						mt7915_npu_is_98k(dev) ? MT7915_NPU_RX_RING_SIZE :
++								 MT7915_RX_RING_SIZE,
+ 						MT_RXQ_RING_BASE(MT_RXQ_MAIN) +
+ 						MT_RXQ_ID(MT_RXQ_MAIN) * 0x10);
+ 		else
+@@ -615,7 +616,8 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
+ 		/* rx data queue for band1 */
+ 		if (mt7915_npu_active(dev))
+ 			ret = mt7915_npu_rx_ring(dev, MT_RXQ_BAND1,
+-						MT7915_NPU_RX_RING_SIZE,
++						mt7915_npu_is_98k(dev) ? MT7915_NPU_RX_RING_SIZE :
++								 MT7915_RX_RING_SIZE,
+ 						MT_RXQ_RING_BASE(MT_RXQ_BAND1) +
+ 						hif1_ofs +
+ 						MT_RXQ_ID(MT_RXQ_BAND1) * 0x10);
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index fcf54ad..7dc427e 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -609,6 +609,7 @@ void mt7915_intra_sta(struct mt7915_dev *dev, struct ieee80211_sta *sta,
+ void mt7915_intra_flush(struct mt7915_dev *dev);
+ bool mt7915_npu_active(struct mt7915_dev *dev);
+ bool mt7915_npu_is_98k(struct mt7915_dev *dev);
++bool mt7915_npu_is_kite(struct mt7915_dev *dev);
+ int mt7915_npu_init(struct mt7915_dev *dev);
+ int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+ 			unsigned int count, u32 regs);
+@@ -654,6 +655,10 @@ static inline bool mt7915_npu_is_98k(struct mt7915_dev *dev)
+ {
+ 	return false;
+ }
++static inline bool mt7915_npu_is_kite(struct mt7915_dev *dev)
++{
++	return false;
++}
+ 
+ static inline int mt7915_npu_init(struct mt7915_dev *dev)
+ {
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index f578659..b39c660 100644
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -16,6 +16,8 @@
+ 
+ #define MT7915_NPU_DESC_NUM	512
+ #define MT7915_NPU_BUF_SIZE	4096
++/* Pinned Sirherobrine23/ClankerNPU host_ring_write_desc() copy limit. */
++#define MT7916_KITE_COPY_MAX	3500
+ #define MT7915_NPU_BA_SIZE	SZ_2M
+ #define MT7915_NPU_RX_DONE	NPU_RX_DMA_DESC_DONE_MASK
+ /* Clanker stores the total in the low field and the fragment in the high field. */
+@@ -60,6 +62,7 @@ struct mt7915_npu_queue {
+ 	u16 head;
+ 	u16 total;
+ 	u8 part;
++	u8 parts;
+ 	u8 band;
+ 	u8 local_band;
+ 	int irq;
+@@ -78,6 +81,8 @@ struct mt7915_npu_queue {
+ 	atomic64_t alloc_fail;
+ 	atomic64_t short_frame;
+ 	atomic64_t reassembled;
++	/* Raw Kite word 2 values, not PPE reasons or FOE indexes. */
++	atomic64_t kite_word2[3];
+ };
+ 
+ struct mt7915_npu {
+@@ -274,6 +279,11 @@ bool mt7915_npu_is_98k(struct mt7915_dev *dev)
+ 	return dev->npu && airoha_npu_is_mt7916_rx_only(dev->npu->npu);
+ }
+ 
++bool mt7915_npu_is_kite(struct mt7915_dev *dev)
++{
++	return dev->npu && airoha_npu_is_mt7916_kite(dev->npu->npu);
++}
++
+ static int mt7915_npu_send(struct mt7915_dev *dev, unsigned int band,
+ 			   enum airoha_npu_wlan_set_cmd cmd, u32 val,
+ 			   gfp_t gfp)
+@@ -291,6 +301,7 @@ static void mt7915_npu_drop_partial(struct mt7915_npu_queue *q)
+ 	dev_kfree_skb_any(q->partial);
+ 	q->partial = NULL;
+ 	q->part = 0;
++	q->parts = 0;
+ 	q->total = 0;
+ }
+ 
+@@ -299,16 +310,23 @@ static struct sk_buff *mt7915_npu_rx(struct mt7915_npu_queue *q, u32 ctrl,
+ 				      u32 info, void *data)
+ {
+ 	bool is_98k = airoha_npu_is_mt7916_rx_only(q->dev->npu->npu);
+-	unsigned int len = is_98k ? FIELD_GET(NPU_RX_DMA_DESC_LEN_MASK, ctrl) :
+-				    FIELD_GET(MT7915_NPU_RX_LEN, ctrl);
+-	unsigned int cur = is_98k ? FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl) :
+-				    FIELD_GET(MT7915_NPU_RX_CUR_LEN, ctrl);
++	bool is_kite = mt7915_npu_is_kite(q->dev);
++	bool native_len = is_98k || is_kite;
++	unsigned int len = native_len ? FIELD_GET(NPU_RX_DMA_DESC_LEN_MASK, ctrl) :
++				       FIELD_GET(MT7915_NPU_RX_LEN, ctrl);
++	unsigned int cur = native_len ? FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl) :
++				       FIELD_GET(MT7915_NPU_RX_CUR_LEN, ctrl);
+ 	unsigned int part = FIELD_GET(MT7915_NPU_RX_PART, info);
+ 	unsigned int parts = FIELD_GET(MT7915_NPU_RX_PARTS, info);
+ 	struct sk_buff *skb;
+ 
+ 	if (!cur || cur > MT7915_NPU_BUF_SIZE || cur > len)
+ 		goto invalid;
++	/* Kite clamps the actual host DMA copy to 3500 bytes. Never expose
++	 * the uncopied tail even if the descriptor advertises more.
++	 */
++	if (is_kite && cur > MT7916_KITE_COPY_MAX)
++		goto invalid;
+ 
+ 	if (cur == len) {
+ 		skb = napi_alloc_skb(&q->napi, len);
+@@ -319,15 +337,21 @@ static struct sk_buff *mt7915_npu_rx(struct mt7915_npu_queue *q, u32 ctrl,
+ 		return skb;
+ 	}
+ 
++	if (is_kite && (parts < 2 || !part || part > parts ||
++			!!(ctrl & MT7915_NPU_RX_LAST) != (part == parts)))
++		goto invalid;
++
+ 	if (part == 1) {
+ 		mt7915_npu_drop_partial(q);
+ 		q->partial = napi_alloc_skb(&q->napi, len);
+ 		if (!q->partial)
+ 			atomic64_inc(&q->alloc_fail);
+ 		q->total = len;
++		q->parts = parts;
+ 	}
+ 
+ 	if (!q->partial || part != q->part + 1U || q->total != len ||
++	    (is_kite && q->parts != parts) ||
+ 	    cur > len - q->partial->len || cur > skb_tailroom(q->partial))
+ 		goto invalid;
+ 
+@@ -342,6 +366,7 @@ static struct sk_buff *mt7915_npu_rx(struct mt7915_npu_queue *q, u32 ctrl,
+ 	skb = q->partial;
+ 	q->partial = NULL;
+ 	q->part = 0;
++	q->parts = 0;
+ 	q->total = 0;
+ 	atomic64_inc(&q->reassembled);
+ 	return skb;
+@@ -359,6 +384,7 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 	struct airoha_npu *npu = dev->npu->npu;
+ 	enum mt76_rxq_id qid = MT_RXQ_NPU0 + q->local_band;
+ 	bool is_98k = airoha_npu_is_mt7916_rx_only(npu);
++	bool is_kite = airoha_npu_is_mt7916_kite(npu);
+ 	int done = 0;
+ 	s64 max;
+ 
+@@ -375,7 +401,7 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 
+ 		dma_rmb();
+ 		{
+-			unsigned int cur = is_98k ?
++			unsigned int cur = (is_98k || is_kite) ?
+ 				FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl) :
+ 				FIELD_GET(MT7915_NPU_RX_CUR_LEN, ctrl);
+ 			unsigned int sync_len = min_t(unsigned int, cur,
+@@ -383,6 +409,8 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 
+ 			info = READ_ONCE(desc->info);
+ 			vendor = READ_ONCE(desc->vendor);
++			if (is_kite)
++				atomic64_inc(&q->kite_word2[min_t(u32, vendor, 2)]);
+ 			if (sync_len && !q->shared_desc)
+ 				dma_sync_single_for_cpu(npu->dev,
+ 							q->page_dma[q->head],
+@@ -393,7 +421,10 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ 					    q->buf + q->head * MT7915_NPU_BUF_SIZE :
+ 					    page_address(q->buf_pages[q->head]));
+ 			if (skb && skb->len >= MT_TXD_SIZE) {
+-				u32 rx_info = is_98k ? info : vendor;
++				/* Kite word 2 is a classifier indicator, not the
++				 * extended host PN/PPE status. Do not synthesize it.
++				 */
++				u32 rx_info = is_98k ? info : (is_kite ? 0 : vendor);
+ 
+ 				memset(skb->cb, 0, sizeof(skb->cb));
+ 				atomic64_inc(&q->packets);
+@@ -487,7 +518,9 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
+ 		airoha_npu_wlan_disable_irq(priv->npu, q->band);
+ 		if (!priv->published)
+ 			continue;
+-		if (airoha_npu_is_mt7916_rx_only(priv->npu))
++		/* Kite INIT_DONE is a no-op, not a DMA stop acknowledgment. */
++		if (airoha_npu_is_mt7916_rx_only(priv->npu) ||
++		    airoha_npu_is_mt7916_kite(priv->npu))
+ 			ret = mt7915_npu_send(dev, i,
+ 					      WLAN_FUNC_SET_WAIT_IS_FORCE_TO_CPU,
+ 					      1, GFP_KERNEL);
+@@ -630,7 +663,8 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 	if (IS_ERR(npu))
+ 		return PTR_ERR(npu);
+ 	is_98k = airoha_npu_is_mt7916_rx_only(npu);
+-	model = is_98k ? MT7916_NPU_98K_DRIVER_MODEL :
++	model = (is_98k || airoha_npu_is_mt7916_kite(npu)) ?
++		MT7916_NPU_98K_DRIVER_MODEL :
+ 		is_mt7916(&dev->mt76) ? AIROHA_NPU_WLAN_MT7916 :
+ 		    (dev->dbdc_support ? AIROHA_NPU_WLAN_MT7915_DBDC : AIROHA_NPU_WLAN_MT7915);
+ 
+@@ -644,9 +678,9 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 		goto put_npu;
+ 	}
+ 	priv->ppe_watch_hash = 0xffff;
+-	/* The vendor mailbox uses P0 = 0 and P1 = 1, and 2/3 on dual-PCIe 98K. */
++	/* Single-PCIe uses ports 0/1; dual-PCIe MT7916D uses ports 2/3. */
+ 	priv->port = res.start == 0x1fa92000 || res.start == 0x1fc20000;
+-	if (is_98k && dev->hif2)
++	if ((is_98k || airoha_npu_is_mt7916_kite(npu)) && dev->hif2)
+ 		priv->port = priv->port ? 3 : 2;
+ 	priv->model = model;
+ 	dev_info(device, "npu: host bridge %pR port %u model %d\n",
+@@ -707,7 +741,8 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 		goto cleanup;
+ 	}
+ 
+-	if (!is_98k) {
++	/* Kite uses the DT-reserved BA pool published by the NPU driver. */
++	if (!is_98k && !airoha_npu_is_mt7916_kite(npu)) {
+ 		mutex_lock(&mt7915_npu_lock);
+ 		if (!mt7915_npu_ba_pool)
+ 			mt7915_npu_ba_pool = dma_alloc_coherent(npu->dev,
+@@ -816,7 +851,8 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 	mutex_unlock(&mt7915_npu_lock);
+ 	if (err)
+ 		goto cleanup;
+-	if (!is_98k) {
++	/* Kite SET_WAIT[30] is ARHT_CHIP_INFO, not HWNAT_INIT. */
++	if (!is_98k && !mt7915_npu_is_kite(dev)) {
+ 		err = mt7915_npu_send(dev, __ffs(priv->band_mask),
+ 				      WLAN_FUNC_SET_WAIT_HWNAT_INIT, 1, GFP_KERNEL);
+ 		if (err)
+@@ -838,7 +874,7 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 				      model, GFP_KERNEL);
+ 		if (err)
+ 			goto cleanup;
+-		if (!is_98k) {
++		if (!is_98k && !airoha_npu_is_mt7916_kite(npu)) {
+ 			err = mt7915_npu_send(dev, i,
+ 					      WLAN_FUNC_SET_WAIT_DRAM_BA_NODE_ADDR,
+ 					      lower_32_bits(priv->ba_dma),
+@@ -884,7 +920,8 @@ int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+ 	u32 desc;
+ 	int err;
+ 
+-	if (mt7915_npu_is_98k(dev) && band == 1 && dev->hif2) {
++	if ((mt7915_npu_is_98k(dev) || mt7915_npu_is_kite(dev)) &&
++	    band == 1 && dev->hif2) {
+ 		struct pci_dev *hif2_pdev = to_pci_dev(dev->hif2->dev);
+ 
+ 		pcie_addr = pci_resource_start(hif2_pdev, 0) + regs;
+@@ -934,6 +971,25 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 	if (priv->retired)
+ 		return -ESHUTDOWN;
+ 
++	/* Kite caches both ring bases as soon as the second is published.
++	 * Validate every queue before the first MMIO write.
++	 */
++	if (airoha_npu_is_mt7916_kite(priv->npu)) {
++		if (priv->band_mask != GENMASK(1, 0))
++			return -EOPNOTSUPP;
++		for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
++			struct mt7915_npu_queue *q = &priv->q[i];
++			u64 end = (u64)q->desc_dma +
++				  sizeof(*q->desc) * MT7915_NPU_DESC_NUM - 1;
++
++			if (!q->radio_desc || !q->desc || !q->desc_dma ||
++			    !q->irq_added || !q->napi_added ||
++			    upper_32_bits(end) ||
++			    ((q->desc_dma ^ end) & 0xc0000000ULL))
++				return -EINVAL;
++		}
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
+ 		struct mt7915_npu_queue *q = &priv->q[i];
+ 		bool is_98k = airoha_npu_is_mt7916_rx_only(priv->npu);
+@@ -1032,7 +1088,7 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 	}
+ 	priv->direct = true;
+ 	spin_lock_bh(&mt7915_intra_lock);
+-	priv->intra_blocked = false;
++	priv->intra_blocked = mt7915_npu_is_kite(dev);
+ 	priv->started = true;
+ 	spin_unlock_bh(&mt7915_intra_lock);
+ 	return 0;
+@@ -1100,6 +1156,9 @@ void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
+ 	struct ieee80211_vif *vif;
+ 	u8 reason = (info >> 16) & 31;
+ 
++	if (mt7915_npu_is_kite(dev))
++		return;
++
+ 	if (airoha_npu_is_mt7916_rx_only(dev->npu->npu)) {
+ 		u16 hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
+ 
+@@ -1220,6 +1279,77 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
+ 		return 0;
+ 	}
+ 
++	seq_printf(s, "provider: %s\n",
++		   airoha_npu_is_mt7916_kite(priv->npu) ?
++		   "Sirherobrine23/ClankerNPU" :
++		   airoha_npu_is_mt7916_rx_only(priv->npu) ? "vendor-98k" : "generic");
++	if (airoha_npu_is_mt7916_kite(priv->npu)) {
++		/* Pinned AN7581 Kite NDBG v1, within the existing NPU MMIO
++		 * resource. Only read the header, counters and hart records;
++		 * never access the writable command mailbox.
++		 */
++		static const char * const names[] = {
++			"submit", "complete", "stale",
++			"clear_fail", "timeout", "poison_drop",
++			"frame_2g", "frame_5g", "kick_2g", "kick_5g",
++		};
++		static const unsigned int hart_off[] = {
++			0x00, 0x04, 0x14, 0x18,
++		};
++		unsigned int hdr[4], ctr[ARRAY_SIZE(names)];
++		unsigned int hart[ARRAY_SIZE(hart_off)];
++		unsigned int j, h;
++		int err;
++
++		seq_puts(s, "ppe_metadata_available: 0\n");
++		for (j = 0; j < ARRAY_SIZE(hdr); j++) {
++			err = regmap_read(priv->npu->regmap, 0x6800 + j * 4,
++					  &hdr[j]);
++			if (err)
++				break;
++		}
++		if (j != ARRAY_SIZE(hdr)) {
++			seq_printf(s, "fw_ndbg: header_read_error=%d\n", err);
++		} else if (hdr[0] != 0x4e444247 || hdr[1] != 1 ||
++			   hdr[2] != 0x1000 || !hdr[3] || hdr[3] > 8) {
++			seq_printf(s, "fw_ndbg: invalid magic=%08x layout=%u size=%u harts=%u\n",
++				   hdr[0], hdr[1], hdr[2], hdr[3]);
++		} else {
++			seq_printf(s, "fw_ndbg: layout=%u harts=%u\n",
++				   hdr[1], hdr[3]);
++			for (j = 0; j < ARRAY_SIZE(ctr); j++) {
++				err = regmap_read(priv->npu->regmap,
++						  0x6b20 + j * 4, &ctr[j]);
++				if (err)
++					break;
++			}
++			if (j != ARRAY_SIZE(ctr)) {
++				seq_printf(s, "fw_dma: read_error=%d\n", err);
++			} else {
++				seq_puts(s, "fw_dma:");
++				for (j = 0; j < ARRAY_SIZE(ctr); j++) {
++					if (j == 6)
++						seq_puts(s, "\nfw_rx:");
++					seq_printf(s, " %s=%u", names[j], ctr[j]);
++				}
++				seq_putc(s, '\n');
++			}
++			for (h = 0; h < hdr[3]; h++) {
++				for (j = 0; j < ARRAY_SIZE(hart_off); j++) {
++					err = regmap_read(priv->npu->regmap,
++							  0x6880 + h * 0x30 +
++							  hart_off[j], &hart[j]);
++					if (err)
++						break;
++				}
++				if (j != ARRAY_SIZE(hart_off))
++					seq_printf(s, "fw_hart%u: read_error=%d\n", h, err);
++				else
++					seq_printf(s, "fw_hart%u: loop=0x%08x beat=%u last_mail=0x%08x traps=%u\n",
++						   h, hart[0], hart[1], hart[2], hart[3]);
++			}
++		}
++	}
+ 	seq_printf(s, "model: %u\nport: %u\nstarted: %u\ndirect: %u\nfast_pipeline: %u\nppe_learn: %lld\nlast_crsn: 0x%02x\n",
+ 		   priv->model, priv->port, priv->started, priv->direct,
+ 		   priv->fast_pipeline,
+@@ -1242,6 +1372,11 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
+ 			   atomic64_read(&q->alloc_fail),
+ 			   atomic64_read(&q->short_frame),
+ 			   atomic64_read(&q->reassembled));
++		if (airoha_npu_is_mt7916_kite(priv->npu))
++			seq_printf(s, "band%d: kite_word2_zero_desc=%lld kite_word2_one_desc=%lld kite_word2_other_desc=%lld\n",
++				   i, atomic64_read(&q->kite_word2[0]),
++				   atomic64_read(&q->kite_word2[1]),
++				   atomic64_read(&q->kite_word2[2]));
+ 		/* Read-only: the NPU owns producer; Linux returns the consumer. */
+ 		if (!regmap_read(priv->npu->regmap, q->regs + 8, &producer) &&
+ 		    !regmap_read(priv->npu->regmap, q->regs + 0xc, &consumer))
+@@ -1263,6 +1398,10 @@ static int mt7915_npu_ppe_show(struct seq_file *s, void *data)
+ 		seq_puts(s, "inactive\n");
+ 		return 0;
+ 	}
++	if (airoha_npu_is_mt7916_kite(priv->npu)) {
++		seq_puts(s, "provider=Sirherobrine23/ClankerNPU\nmetadata_available=0\nflow_learning=unsupported\n");
++		return 0;
++	}
+ 	seq_printf(s, "learn=%lld no_sta=%lld unauthorized=%lld no_vif=%lld no_backend=%lld\n",
+ 		   atomic64_read(&priv->ppe_learn),
+ 		   atomic64_read(&priv->ppe_no_sta),

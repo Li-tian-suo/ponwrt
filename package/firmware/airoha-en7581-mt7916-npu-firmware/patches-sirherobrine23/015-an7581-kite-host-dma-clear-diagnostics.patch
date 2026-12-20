@@ -1,0 +1,71 @@
+diff --git a/npu_hostadpt.c b/npu_hostadpt.c
+--- a/npu_hostadpt.c
++++ b/npu_hostadpt.c
+@@ -77,26 +77,37 @@
+ 	if (host_copy_poisoned || !src || !dst || !len ||
+ 	    len > HOSTADPT_BUFFER_LEN)
+ 		return -1;
+-	/* A stale completion is not evidence for a new transfer. */
++	/* A single readback after clearing a stale completion is not
++	 * sufficient evidence for permanent quarantine.
++	 */
+ 	if (REG32(DMA_COPY_STATUS) & 8) {
++		NDBG_CNT(NC_KITE_HOST_DMA_STALE);
+ 		REG32(DMA_COPY_STATUS) = 8;
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+-		if (REG32(DMA_COPY_STATUS) & 8) {
++		for (i = 0; i < HOST_COPY_POLL_LIMIT; i++) {
++			if (!(REG32(DMA_COPY_STATUS) & 8))
++				break;
++		}
++		if (i == HOST_COPY_POLL_LIMIT) {
++			NDBG_CNT(NC_KITE_HOST_DMA_CLEAR_FAIL);
+ 			host_copy_poisoned = 1;
+ 			return -1;
+ 		}
+ 	}
+ 	REG32(DMA_COPY_SRC(3)) = src;
+ 	REG32(DMA_COPY_DST(3)) = dst;
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	NDBG_CNT(NC_KITE_HOST_DMA_SUBMIT);
+ 	REG32(DMA_COPY_CTRL(3)) = (len << 16) | 0x23;
+ 	for (i = 0; i < HOST_COPY_POLL_LIMIT; i++) {
+ 		if (REG32(DMA_COPY_STATUS) & 8) {
+ 			__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 			REG32(DMA_COPY_STATUS) = 8;
++			NDBG_CNT(NC_KITE_HOST_DMA_COMPLETE);
+ 			return 0;
+ 		}
+ 	}
++	NDBG_CNT(NC_KITE_HOST_DMA_TIMEOUT);
+ 	host_copy_poisoned = 1;
+ 	return HOST_RING_DMA_UNCERTAIN;
+ }
+@@ -158,9 +169,13 @@
+ 	int ret;
+ 
+ #if defined(AN7581) && defined(MT7916)
+-	if (host_copy_poisoned || !hostadpt_tx_ring_ready || band > 1 || !orig_len ||
++	if (host_copy_poisoned) {
++		NDBG_CNT(NC_KITE_HOST_DMA_POISON_DROP);
++		return -1;
++	}
++	if (!hostadpt_tx_ring_ready || band > 1 || !orig_len ||
+ 	    orig_len > HOSTADPT_BUFFER_LEN || pkt_len < orig_len ||
+ 	    pkt_len >= 0x4000)
+ 		return -1;
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ #endif
+diff --git a/npu_internal.h b/npu_internal.h
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -788,6 +788,9 @@
+ 	NC_DBA_MAILS = 20, NC_DBA_FRAMES,
+ 	NC_TDMA_TX_FULL = 24,
+ 	NC_SRAM_ALLOCS = 32, NC_SRAM_USED,
++	NC_KITE_HOST_DMA_SUBMIT = 40, NC_KITE_HOST_DMA_COMPLETE,
++	NC_KITE_HOST_DMA_STALE, NC_KITE_HOST_DMA_CLEAR_FAIL,
++	NC_KITE_HOST_DMA_TIMEOUT, NC_KITE_HOST_DMA_POISON_DROP,
+ 	NC_MAX = 96,
+ };
+ 

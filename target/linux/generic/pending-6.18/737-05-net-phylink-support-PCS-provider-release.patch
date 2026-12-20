@@ -126,7 +126,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	/* What interface are supported by the current link.
  	 * Can change on removal or addition of new PCS.
-@@ -543,9 +545,13 @@ static int phylink_validate_mac_and_pcs(
+@@ -543,11 +545,15 @@ static int phylink_validate_mac_and_pcs(
  	unsigned long capabilities;
  	int ret;
  
@@ -141,6 +141,8 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  			return PTR_ERR(pcs);
 +		}
  	/*
+ 	 * Find a PCS in available PCS list for the requested interface.
+ 	 *
 @@ -571,6 +577,7 @@ static int phylink_validate_mac_and_pcs(
  		 * error and backtrace rather than oopsing the kernel.
  		 */
@@ -187,9 +189,10 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	if (pl->mac_ops->mac_select_pcs) {
  		pcs = pl->mac_ops->mac_select_pcs(pl->config,
-@@ -1009,9 +1024,14 @@ static unsigned int phylink_inband_caps(
+@@ -1009,11 +1024,16 @@ static unsigned int phylink_inband_caps(
  		}
  	}
+ 
  	if (IS_ERR_OR_NULL(pcs))
 -		return 0;
 +		goto exit;
@@ -204,6 +207,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  }
  
  static void phylink_pcs_poll_stop(struct phylink *pl)
+ {
 @@ -1545,7 +1565,9 @@ static void phylink_mac_initial_config(s
  	phylink_apply_manual_flow(pl, &link_state);
  	if (phy)

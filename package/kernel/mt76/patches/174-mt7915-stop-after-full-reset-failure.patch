@@ -1,0 +1,240 @@
+Subject: [PATCH] mt7915: keep TX stopped after full reset failure
+
+Derived from PonWRT candidates 150 and 172 (full restart and TX retirement).
+Keep both PHY requests across retries. On final failure balance NAPI for
+teardown and prevent watchdog requeue after a partial radio restart.
+Revert together with the corresponding ser-review series adjustments.
+
+diff --git a/mac80211.c b/mac80211.c
+index 859625e..a54603e 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1079,6 +1079,9 @@ int __mt76_set_channel(struct mt76_phy *phy, struct cfg80211_chan_def *chandef,
+ 	int timeout = HZ / 5;
+ 	int ret;
+ 
++	if (test_bit(MT76_WORKER_RETIRED, &dev->tx_worker.state))
++		return -ESHUTDOWN;
++
+ 	mt76_worker_disable(&dev->tx_worker);
+ 	mt76_txq_schedule_pending(phy);
+ 
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index b5d6ae6..9b32352 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -753,6 +753,9 @@ int mt7915_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
+ 	u8 *txwi = (u8 *)txwi_ptr;
+ 	int pid;
+ 
++	if (unlikely(READ_ONCE(dev->dma_recovery_failed)))
++		return -ESHUTDOWN;
++
+ 	if (unlikely(tx_info->skb->len <= ETH_HLEN))
+ 		return -EINVAL;
+ 
+@@ -1306,6 +1309,8 @@ static void mt7915_dma_recovery_fail(struct mt7915_dev *dev, int err)
+ {
+ 	int i;
+ 
++	/* Leave the parked task alive until final worker teardown. */
++	set_bit(MT76_WORKER_RETIRED, &dev->mt76.tx_worker.state);
+ 	WRITE_ONCE(dev->dma_recovery_failed, true);
+ 	mt7915_npu_stop(dev);
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+@@ -1320,16 +1325,16 @@ static void mt7915_dma_recovery_fail(struct mt7915_dev *dev, int err)
+ 	mt76_for_each_q_rx(&dev->mt76, i)
+ 		napi_enable(&dev->mt76.napi[i]);
+ 	napi_enable(&dev->mt76.tx_napi);
+-	dev_err(dev->mt76.dev, "98K DMA recovery failed: %d; reboot required\n", err);
++	dev_err(dev->mt76.dev, "SER recovery failed: %d; reboot required\n", err);
+ }
+ 
+ static int
+-mt7915_mac_restart(struct mt7915_dev *dev)
++mt7915_mac_restart(struct mt7915_dev *dev, bool run_main, bool run_ext,
++		   bool last_attempt)
+ {
+ 	struct mt7915_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt76_dev *mdev = &dev->mt76;
+-	bool run_main, run_ext;
+ 	int i, ret;
+ 
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+@@ -1421,17 +1426,8 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 
+ 	if (mt7915_npu_is_98k(dev)) {
+ 		ret = mt7915_npu_start(dev);
+-		if (ret) {
+-			/* RX NAPI was re-enabled for the MCU handshake above. */
+-			set_bit(MT76_MCU_RESET, &dev->mphy.state);
+-			wake_up(&dev->mt76.mcu.wait);
+-			mt76_for_each_q_rx(mdev, i) {
+-				if (mdev->q_rx[i].ndesc)
+-					napi_disable(&dev->mt76.napi[i]);
+-			}
+-			mt7915_dma_recovery_fail(dev, ret);
+-			return ret;
+-		}
++		if (ret)
++			goto out;
+ 	}
+ 
+ 	/* set the necessary init items */
+@@ -1444,9 +1440,12 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 	mt7915_init_txpower(phy2);
+ 	ret = mt7915_txbf_init(dev);
+ 
+-	run_main = test_and_clear_bit(MT76_STATE_RUNNING, &dev->mphy.state);
+-	run_ext = ext_phy &&
+-		  test_and_clear_bit(MT76_STATE_RUNNING, &ext_phy->state);
++	if (ret)
++		goto out;
++
++	clear_bit(MT76_STATE_RUNNING, &dev->mphy.state);
++	if (ext_phy)
++		clear_bit(MT76_STATE_RUNNING, &ext_phy->state);
+ 
+ 	if (run_main) {
+ 		ret = mt7915_run(dev->mphy.hw);
+@@ -1461,6 +1460,20 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 	}
+ 
+ out:
++	if (ret && (last_attempt || mt7915_npu_is_98k(dev))) {
++		/* RX NAPI was re-enabled for the MCU handshake above. */
++		set_bit(MT76_RESET, &dev->mphy.state);
++		set_bit(MT76_MCU_RESET, &dev->mphy.state);
++		if (ext_phy)
++			set_bit(MT76_RESET, &ext_phy->state);
++		wake_up(&dev->mt76.mcu.wait);
++		mt76_for_each_q_rx(mdev, i) {
++			if (mdev->q_rx[i].ndesc)
++				napi_disable(&dev->mt76.napi[i]);
++		}
++		mt7915_dma_recovery_fail(dev, ret);
++		return ret;
++	}
+ 	/* reset done */
+ 	clear_bit(MT76_RESET, &dev->mphy.state);
+ 	if (phy2)
+@@ -1483,6 +1496,8 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+ 	struct mt76_phy *ext_phy;
+ 	struct mt7915_phy *phy2;
+ 	int i;
++	bool run_main, run_ext;
++	int attempts = 10;
+ 
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+@@ -1502,19 +1517,22 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+ 	mt76_abort_scan(&dev->mt76);
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+-	for (i = 0; i < 10; i++) {
+-		if (!mt7915_mac_restart(dev))
++	/* A failed run can clear either PHY's running bit. Keep the
++	 * requested configuration across all firmware retries.
++	 */
++	run_main = test_bit(MT76_STATE_RUNNING, &dev->mphy.state);
++	run_ext = ext_phy && test_bit(MT76_STATE_RUNNING, &ext_phy->state);
++	while (attempts) {
++		attempts--;
++		if (!mt7915_mac_restart(dev, run_main, run_ext, !attempts))
+ 			break;
+-		if (READ_ONCE(dev->dma_recovery_failed)) {
+-			dev->recovery.hw_full_reset = false;
++		if (READ_ONCE(dev->dma_recovery_failed) || !attempts) {
++			WRITE_ONCE(dev->recovery.hw_full_reset, false);
+ 			mutex_unlock(&dev->mt76.mutex);
+ 			return;
+ 		}
+ 	}
+ 
+-	if (i == 10)
+-		dev_err(dev->mt76.dev, "chip full reset failed\n");
+-
+ 	dev->phy.omac_mask = 0;
+ 	if (phy2)
+ 		phy2->omac_mask = 0;
+@@ -2112,6 +2130,10 @@ void mt7915_mac_work(struct work_struct *work)
+ 	phy = mphy->priv;
+ 
+ 	mutex_lock(&mphy->dev->mutex);
++	if (READ_ONCE(phy->dev->dma_recovery_failed)) {
++		mutex_unlock(&mphy->dev->mutex);
++		return;
++	}
+ 
+ 	mt76_update_survey(mphy);
+ 	if (++mphy->mac_work_count == 5) {
+diff --git a/mt7915/main.c b/mt7915/main.c
+index 3a0f679..d0b75a9 100644
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -982,6 +982,11 @@ static void mt7915_tx(struct ieee80211_hw *hw,
+ 	struct ieee80211_vif *vif = info->control.vif;
+ 	struct mt76_wcid *wcid = &dev->mt76.global_wcid;
+ 
++	if (unlikely(READ_ONCE(dev->dma_recovery_failed))) {
++		ieee80211_free_txskb(hw, skb);
++		return;
++	}
++
+ 	if (control->sta) {
+ 		struct mt7915_sta *sta;
+ 
+diff --git a/mt7915/mcu.c b/mt7915/mcu.c
+index 4b37f76..9a2ddfd 100644
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -769,6 +769,9 @@ int mt7915_mcu_add_tx_ba(struct mt7915_dev *dev,
+ 	struct mt7915_vif *mvif = msta->vif;
+ 	int ret;
+ 
++	if (READ_ONCE(dev->dma_recovery_failed))
++		return -ESHUTDOWN;
++
+ 	mt76_worker_disable(&dev->mt76.tx_worker);
+ 	if (enable && !params->amsdu)
+ 		msta->wcid.amsdu = false;
+diff --git a/util.h b/util.h
+index b3b9393..0a6edb4 100644
+--- a/util.h
++++ b/util.h
+@@ -21,6 +21,7 @@ struct mt76_worker
+ enum {
+ 	MT76_WORKER_SCHEDULED,
+ 	MT76_WORKER_RUNNING,
++	MT76_WORKER_RETIRED,
+ };
+ 
+ #define MT76_INCR(_var, _size) \
+@@ -82,7 +83,7 @@ mt76_worker_setup(struct ieee80211_hw *hw, struct mt76_worker *w,
+ 
+ static inline void mt76_worker_schedule(struct mt76_worker *w)
+ {
+-	if (!w->task)
++	if (!w->task || test_bit(MT76_WORKER_RETIRED, &w->state))
+ 		return;
+ 
+ 	if (!test_and_set_bit(MT76_WORKER_SCHEDULED, &w->state) &&
+@@ -92,7 +93,7 @@ static inline void mt76_worker_schedule(struct mt76_worker *w)
+ 
+ static inline void mt76_worker_disable(struct mt76_worker *w)
+ {
+-	if (!w->task)
++	if (!w->task || test_bit(MT76_WORKER_RETIRED, &w->state))
+ 		return;
+ 
+ 	kthread_park(w->task);
+@@ -101,7 +102,7 @@ static inline void mt76_worker_disable(struct mt76_worker *w)
+ 
+ static inline void mt76_worker_enable(struct mt76_worker *w)
+ {
+-	if (!w->task)
++	if (!w->task || test_bit(MT76_WORKER_RETIRED, &w->state))
+ 		return;
+ 
+ 	kthread_unpark(w->task);

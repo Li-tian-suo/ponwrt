@@ -1,0 +1,146 @@
+--- a/npu_hostadpt.c
++++ b/npu_hostadpt.c
+@@ -70,9 +70,15 @@
+ static u8 host_copy_poisoned;
+ #define HOST_COPY_POLL_LIMIT 100000u
+ 
+-/* Only core 3 touches this state. Hold one completed descriptor,
+- * never a source buffer or an outstanding transfer, across calls.
+- */
++/* Core 3 owns one pending copy. Only the piNode metadata slot can
++ * be reused before completion. Its payload ID stays pinned here. */
++static u32 kite_source_id;
++static u32 kite_pi_next;
++void kite_pi_hold(u32 id)
++{
++	kite_source_id = id;
++}
++
+ static u8 kite_pi_active;
+ static struct {
+ 	volatile u32 *desc;
+@@ -92,10 +98,48 @@
+ 	kite_done.desc = 0;
+ }
+ 
++static int kite_wait_copy(void)
++{
++	u32 i;
++
++	for (i = 0; i < HOST_COPY_POLL_LIMIT; i++) {
++		if (REG32(DMA_COPY_STATUS) & 8) {
++			__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++			REG32(DMA_COPY_STATUS) = 8;
++			NDBG_CNT(NC_KITE_HOST_DMA_COMPLETE);
++			return 0;
++		}
++	}
++	NDBG_CNT(NC_KITE_HOST_DMA_TIMEOUT);
++	host_copy_poisoned = 1;
++	return HOST_RING_DMA_UNCERTAIN;
++}
++
++static int kite_finish_pending(void)
++{
++	if (!kite_done.desc)
++		return 0;
++	if (kite_wait_copy()) {
++		/* No publication or ID return after uncertain DMA. */
++		kite_done.desc = 0;
++		kite_pi_next = (kite_pi_next + HOSTADPT_RING_SIZE - 1) %
++			       HOSTADPT_RING_SIZE;
++		NDBG_CNT(NC_KITE_PI_FAILED_5G);
++		return -1;
++	}
++	kite_publish_done();
++	buf_mgr_host_return(kite_source_id);
++	return 0;
++}
++
+ static int kite_host_copy(u32 src, u32 dst, u32 len)
+ {
+ 	u32 i;
+ 
++	/* The next source, guard slot and destination are all known.
++	 * A previous timeout did not submit this new source. */
++	if (kite_pi_active && kite_finish_pending())
++		return -1;
+ 	if (host_copy_poisoned || !src || !dst || !len ||
+ 	    len > HOSTADPT_BUFFER_LEN)
+ 		return -1;
+@@ -121,22 +165,7 @@
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	NDBG_CNT(NC_KITE_HOST_DMA_SUBMIT);
+ 	REG32(DMA_COPY_CTRL(3)) = (len << 16) | 0x23;
+-	/* Overlap the previous completion with this copy. */
+-	if (kite_pi_active) {
+-		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+-		kite_publish_done();
+-	}
+-	for (i = 0; i < HOST_COPY_POLL_LIMIT; i++) {
+-		if (REG32(DMA_COPY_STATUS) & 8) {
+-			__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+-			REG32(DMA_COPY_STATUS) = 8;
+-			NDBG_CNT(NC_KITE_HOST_DMA_COMPLETE);
+-			return 0;
+-		}
+-	}
+-	NDBG_CNT(NC_KITE_HOST_DMA_TIMEOUT);
+-	host_copy_poisoned = 1;
+-	return HOST_RING_DMA_UNCERTAIN;
++	return kite_pi_active ? 0 : kite_wait_copy();
+ }
+ #endif
+ 
+@@ -202,7 +231,6 @@
+ #if defined(AN7581) && defined(MT7916)
+ /* Core 3 is the sole writer. Scope the cached cursor to one piNode
+  * burst. Fragments and band 0 run outside this interval. */
+-static u32 kite_pi_next;
+ static u8 kite_pi_dirty;
+ 
+ void kite_pi_begin(void)
+@@ -214,7 +242,7 @@
+ void kite_pi_end(void)
+ {
+ 	if (kite_pi_dirty) {
+-		kite_publish_done();
++		kite_finish_pending();
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		REG32(HOSTADPT_RX_DMA_IDX(1)) = kite_pi_next;
+ 	}
+--- a/npu_wifi_fwd.c
++++ b/npu_wifi_fwd.c
+@@ -304,7 +304,10 @@
+ 		wifi_cnt_inc(band == 1, ret ? 108 : 48);
+ 		if (ret != HOST_RING_DMA_UNCERTAIN) {
+ #if defined(AN7581) && defined(MT7916) && !defined(HAS_BME)
+-			buf_mgr_host_return((u32)buf_id);
++			if (band == 1 && !ret)
++				kite_pi_hold((u32)buf_id);
++			else
++				buf_mgr_host_return((u32)buf_id);
+ #else
+ 			buf_id_free(0, band, (u32)buf_id);
+ #endif
+@@ -330,8 +333,8 @@
+ void pinode_drain(u32 band)
+ {
+ #if defined(AN7581) && defined(MT7916)
+-	/* Only drain already queued whole frames. Each successful DMA
+-	 * publishes its own descriptor and returns its ID before the next.
++	/* Only drain already queued whole frames. The previous source
++	 * remains pinned while preparing the next descriptor.
+ 	 * Limit work between 2G, fragment, collector and mailbox passes.
+ 	 */
+ 	if (band == 1) {
+--- a/npu_wifi.h
++++ b/npu_wifi.h
+@@ -169,6 +169,7 @@
+ int wifi_pkt_queue_init(u32 band);
+ #if defined(AN7581) && defined(MT7916)
+ void kite_pi_begin(void);
++void kite_pi_hold(u32 id);
+ void kite_pi_end(void);
+ #endif
+ void pinode_drain(u32 band);

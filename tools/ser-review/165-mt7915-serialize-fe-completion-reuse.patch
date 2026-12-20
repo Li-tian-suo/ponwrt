@@ -1,0 +1,68 @@
+Subject: [PATCH CANDIDATE] mt7915: serialize FE completion reuse with reset worker
+
+Requires kernel 163 and mt76 stack through 164 plus formal 175. Guard the second FE wait against completion reuse. Detach synchronization remains separate.
+
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index 5a31a27..6cd25da 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -727,10 +727,32 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 				 MT_WFDMA0_EXT0_RXWB_KEEP);
+ 	}
+ 
+-	err = mt76_wed_dma_reset_checked(&dev->mt76);
+-	if (err && mt7915_npu_is_98k(dev)) {
+-		WRITE_ONCE(dev->wed_reset_uncertain, true);
+-		return err;
++	if (is_98k) {
++		struct mt76_dev *mdev = &dev->mt76;
++
++		spin_lock_bh(&mdev->lock);
++		if (READ_ONCE(dev->wed_reset_uncertain)) {
++			spin_unlock_bh(&mdev->lock);
++			return -ESHUTDOWN;
++		}
++		if (test_bit(MT76_STATE_WED_RESET, &mdev->phy.state)) {
++			dev->wed_fe_waiting = true;
++			spin_unlock_bh(&mdev->lock);
++
++			err = mt76_wed_dma_reset_checked(mdev);
++
++			spin_lock_bh(&mdev->lock);
++			dev->wed_fe_waiting = false;
++			if (err)
++				WRITE_ONCE(dev->wed_reset_uncertain, true);
++			if (READ_ONCE(dev->wed_reset_uncertain)) {
++				spin_unlock_bh(&mdev->lock);
++				return err ?: -ESHUTDOWN;
++			}
++		}
++		spin_unlock_bh(&mdev->lock);
++	} else {
++		mt76_wed_dma_reset(&dev->mt76);
+ 	}
+ 
+ 	/* Both recovery paths still have NAPI and the TX worker disabled.
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -617,7 +617,7 @@
+ 		return -ESHUTDOWN;
+ 	}
+ 
+-	if (dev->recovery.restart ||
++	if (dev->wed_fe_waiting || dev->recovery.restart ||
+ 	    READ_ONCE(dev->recovery.hw_full_reset) ||
+ 	    test_bit(MT76_RESET, &mphy->state) ||
+ 	    test_bit(MT76_MCU_RESET, &mphy->state) ||
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index 0cc2776..2fff436 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -294,6 +294,7 @@ struct mt7915_dev {
+ 	/* A failed 98K DMA recovery cannot safely be retried in place. */
+ 	bool dma_recovery_failed;
+ 	bool wed_reset_uncertain;
++	bool wed_fe_waiting; /* protected by mt76.lock */
+ 
+ 	struct {
+ 		u32 state;

@@ -1,0 +1,26 @@
+Subject: [PATCH] net: airoha: avoid refreshing closing flow on repeated flush
+
+Retry hardware unbind on repeated close without extending the closing
+lease. Count UDP expiry in the observation path only after freeing the
+flow. Keep all hardware matching and invalidation rules unchanged.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1791,4 +1791,6 @@
+-	airoha_intra_unbind(ppe, flow);
+-	flow->tcp.state = AIROHA_INTRA_CLOSING;
+-	flow->last_jiffies = jiffies;
++	if (flow->tcp.state != AIROHA_INTRA_CLOSING) {
++		flow->tcp.state = AIROHA_INTRA_CLOSING;
++		flow->last_jiffies = jiffies;
++	}
++	airoha_intra_unbind(ppe, flow);
+ }
+@@ -1981,5 +1983,5 @@
+ 		    time_after_eq(jiffies, flow->created_jiffies + 5 * HZ)) {
+-			airoha_intra_free(ppe, flow);
+-			ppe->intra_udp_expired++;
++			if (airoha_intra_free(ppe, flow))
++				ppe->intra_udp_expired++;
+ 			goto unlock;
+ 		}

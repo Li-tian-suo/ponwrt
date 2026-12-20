@@ -1,0 +1,53 @@
+Subject: [PATCH] net: airoha: publish pending TX on busy and error exits
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1542,7 +1542,8 @@
+ 
+ 	spin_lock_init(&q->lock);
+ 	q->qdma = qdma;
+-	q->free_thr = 1 + MAX_SKB_FRAGS;
++	/* The next descriptor is the sentinel, never payload. */
++	q->free_thr = 2 + MAX_SKB_FRAGS;
+ 	INIT_LIST_HEAD(&q->tx_list);
+ 
+ 	q->entry = devm_kzalloc(eth->dev, size * sizeof(*q->entry),
+@@ -3098,6 +3099,22 @@
+ 	return fallback ? fallback->tag : 0;
+ }
+ 
++/* A rejected last skb must still publish earlier xmit_more frames.
++ * The head of the free list is the next descriptor after rollback.
++ */
++static void airoha_qdma_flush_pending(struct airoha_queue *q, int qid)
++{
++	struct airoha_queue_entry *next;
++
++	lockdep_assert_held(&q->lock);
++	if (q->flushing || !q->queued || list_empty(&q->tx_list))
++		return;
++
++	next = list_first_entry(&q->tx_list, struct airoha_queue_entry, list);
++	airoha_qdma_rmw(q->qdma, REG_TX_CPU_IDX(qid), TX_RING_CPU_IDX_MASK,
++			FIELD_PREP(TX_RING_CPU_IDX_MASK, next - q->entry));
++}
++
+ static netdev_tx_t airoha_dev_xmit_common(
+ 	struct sk_buff *skb, struct net_device *owner_netdev,
+ 	struct airoha_gdm_dev *dev,
+@@ -3140,6 +3157,7 @@
+ 			atomic64_inc(&dev->pon_stats.tx_busy);
+ 		netif_tx_stop_queue(txq);
+ 		q->txq_stopped = true;
++		airoha_qdma_flush_pending(q, qid);
+ 		spin_unlock_bh(&q->lock);
+ 		rcu_read_unlock();
+ 
+@@ -3320,6 +3338,7 @@
+ 		airoha_unmap_xmit_buf(dev->eth, e);
+ 	list_splice(&tx_list, &q->tx_list);
+ error_unlock:
++	airoha_qdma_flush_pending(q, qid);
+ 	spin_unlock_bh(&q->lock);
+ error:
+ 	if (pon_data)

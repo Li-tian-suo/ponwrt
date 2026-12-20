@@ -1,0 +1,77 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -84,6 +84,7 @@
+ 	atomic64_t reassembled;
+ 	atomic64_t page_handoffs;
+ 	atomic64_t page_fallbacks;
++	atomic64_t repoll_frames;
+ 	/* Raw Kite word 2 values, not PPE reasons or FOE indexes. */
+ 	atomic64_t kite_word2[3];
+ };
+@@ -447,6 +448,7 @@
+ 	bool is_98k = airoha_npu_is_mt7916_rx_only(npu);
+ 	bool is_kite = airoha_npu_is_mt7916_kite(npu);
+ 	unsigned int word2[3] = {}, packets = 0, handoffs = 0, fallbacks = 0;
++	int first_pass = 0, before;
+ 	int done = 0;
+ 	s64 max;
+ 
+@@ -455,6 +457,8 @@
+ 
+ 	atomic64_inc(&q->napi_polls);
+ 	rcu_read_lock();
++drain:
++	before = done;
+ 	while (done < budget) {
+ 		struct mt7915_npu_desc *desc = &q->desc[q->head];
+ 		struct sk_buff *skb;
+@@ -537,6 +541,28 @@
+ 		done++;
+ 	}
+ 
++	/* A coalescing timer may poll an empty Kite ring. There is no
++	 * changed cursor or queued skb to publish in that case.
++	 */
++	if (done != before || !is_kite) {
++		dma_wmb();
++		regmap_write(npu->regmap, q->regs + 0xc, q->head);
++		mt76_rx_poll_complete(&dev->mt76, qid, napi);
++	}
++
++	/* Frames can arrive during reorder, PN validation and GRO. Keep
++	 * the same NAPI owner, never exceed the original poll budget and
++	 * never wait for a frame. The drain loop performs the DMA acquire.
++	 */
++	if (is_kite && q->band == 1 && done > before && done < budget &&
++	    (READ_ONCE(q->desc[q->head].ctrl) & MT7915_NPU_RX_DONE)) {
++		if (!first_pass)
++			first_pass = done;
++		goto drain;
++	}
++	if (first_pass)
++		atomic64_add(done - first_pass, &q->repoll_frames);
++
+ 	if (done) {
+ 		int i;
+ 
+@@ -563,10 +589,6 @@
+ 		max = prev;
+ 	}
+ 
+-	/* Publish all replacement addresses before updating the consumer index. */
+-	dma_wmb();
+-	regmap_write(npu->regmap, q->regs + 0xc, q->head);
+-	mt76_rx_poll_complete(&dev->mt76, qid, napi);
+ 	if (done < budget && napi_complete_done(napi, done))
+ 		airoha_npu_wlan_enable_irq(npu, q->band);
+ 	rcu_read_unlock();
+@@ -1579,6 +1601,9 @@
+ 			seq_printf(s, "band%d: page_pool=%u handoffs=%lld fallbacks=%lld\n",
+ 				   i, !!q->pool, atomic64_read(&q->page_handoffs),
+ 				   atomic64_read(&q->page_fallbacks));
++		if (q->band == 1 && airoha_npu_is_mt7916_kite(priv->npu))
++			seq_printf(s, "band%d: repoll_frames=%lld\n", i,
++				   atomic64_read(&q->repoll_frames));
+ 		seq_printf(s, "band%d: channel=%u irq=%d interrupts=%lld descriptors=%lld packets=%lld\n",
+ 			   i, q->band, q->irq, atomic64_read(&q->interrupts),
+ 			   atomic64_read(&q->descriptors), atomic64_read(&q->packets));

@@ -7,25 +7,16 @@ Use the same all-ones word as queue initialization so ring 0 descriptor
 
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -1387,17 +1387,18 @@
- 	irq_queued = FIELD_GET(IRQ_ENTRY_LEN_MASK, status);
- 
- 	while (irq_queued > 0 && done < budget) {
--		u32 qid, val = irq_q->q[head];
-+		u32 qid, val = READ_ONCE(irq_q->q[head]);
- 		struct airoha_qdma_desc *desc;
- 		struct airoha_queue_entry *e;
- 		struct airoha_queue *q;
+@@ -1424,10 +1424,10 @@
  		u32 index, desc_ctrl;
  		struct sk_buff *skb;
  
 -		if (val == 0xff)
-+		/* 0x000000ff identifies descriptor 255 on TX ring 0. */
 +		if (val == U32_MAX)
  			break;
  
--		irq_q->q[head] = 0xff; /* mark as done */
-+		WRITE_ONCE(irq_q->q[head], U32_MAX);
+-		WRITE_ONCE(irq_q->q[head], 0xff); /* mark as done */
++		WRITE_ONCE(irq_q->q[head], U32_MAX); /* mark as done */
  		head = (head + 1) % irq_q->size;
  		irq_queued--;
  		done++;

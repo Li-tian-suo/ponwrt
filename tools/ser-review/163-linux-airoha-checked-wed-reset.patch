@@ -1,0 +1,239 @@
+Subject: [PATCH CANDIDATE] net: airoha: expose checked WED DMA reset
+
+Apply after platform 999. Rebuild kernel and all WED users together. Preserve the void entry for legacy callers. Existing poll limits and FIFO target require hardware validation.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_wed.c b/drivers/net/ethernet/airoha/airoha_wed.c
+index bde98f8..ae9ff7f 100644
+--- a/drivers/net/ethernet/airoha/airoha_wed.c
++++ b/drivers/net/ethernet/airoha/airoha_wed.c
+@@ -177,7 +177,7 @@ mtk_wdma_read_reset(struct mtk_wed_device *dev)
+  * ------------------------------------------------------------------------- */
+ 
+ static int
+-mtk_wdma_rx_reset(struct mtk_wed_device *dev)
++mtk_wdma_rx_reset(struct mtk_wed_device *dev, bool checked)
+ {
+ 	u32 status, mask = MTK_WDMA_GLO_CFG_RX_DMA_BUSY;
+ 	int i, ret;
+@@ -192,6 +192,9 @@ mtk_wdma_rx_reset(struct mtk_wed_device *dev)
+ 	if (ret)
+ 		dev_err(dev->hw->dev, "rx reset failed\n");
+ 
++	if (ret && checked)
++		return ret;
++
+ 	wdma_w32(dev, MTK_WDMA_RESET_IDX, MTK_WDMA_RESET_IDX_RX);
+ 	wdma_w32(dev, MTK_WDMA_RESET_IDX, 0);
+ 
+@@ -231,7 +234,7 @@ mtk_wed_poll_busy(struct mtk_wed_device *dev, u32 reg, u32 mask)
+ 				 timeout, false, dev, reg, mask);
+ }
+ 
+-static void
++static int
+ mtk_wed_reset(struct mtk_wed_device *dev, u32 mask)
+ {
+ 	u32 status;
+@@ -245,10 +248,12 @@ mtk_wed_reset(struct mtk_wed_device *dev, u32 mask)
+ 		dev_err(dev->hw->dev, "wed%d: reset timeout mask=%08x status=%08x\n",
+ 			dev->hw->index, mask, status);
+ 		WARN_ON_ONCE(1);
++		return -ETIMEDOUT;
+ 	}
+ 
+ 	airoha_wed_info(dev, "reset: mask=%08x reset_after=%08x\n",
+ 			mask, wed_r32(dev, MTK_WED_RESET));
++	return 0;
+ }
+ 
+ /* -------------------------------------------------------------------------
+@@ -665,7 +670,7 @@ __mtk_wed_detach(struct mtk_wed_device *dev)
+ 
+ 	mtk_wed_deinit(dev);
+ 
+-	mtk_wdma_rx_reset(dev);
++	mtk_wdma_rx_reset(dev, false);
+ 	mtk_wed_reset(dev, MTK_WED_RESET_WED);
+ 	mtk_wed_free_tx_buffer(dev);
+ 	mtk_wed_free_tx_rings(dev);
+@@ -704,8 +709,8 @@ mtk_wed_set_wpdma(struct mtk_wed_device *dev)
+ 		(dev->wlan.wpdma_tx - dev->wlan.wpdma_phys));
+ }
+ 
+-static void
+-mtk_wed_hw_init_early(struct mtk_wed_device *dev)
++static int
++mtk_wed_hw_init_early(struct mtk_wed_device *dev, bool checked)
+ {
+ 	u32 mask = MTK_WED_WDMA_GLO_CFG_BT_SIZE |
+ 		   MTK_WED_WDMA_GLO_CFG_DYNAMIC_DMAD_RECYCLE |
+@@ -721,7 +726,8 @@ mtk_wed_hw_init_early(struct mtk_wed_device *dev)
+ 		  MTK_WED_WDMA_GLO_CFG_WCOMPLETE_SEL;
+ 
+ 	mtk_wed_deinit(dev);
+-	mtk_wed_reset(dev, MTK_WED_RESET_WED);
++	if (mtk_wed_reset(dev, MTK_WED_RESET_WED) && checked)
++		return -ETIMEDOUT;
+ 	mtk_wed_set_wpdma(dev);
+ 	wed_m32(dev, MTK_WED_WDMA_GLO_CFG, mask, set);
+ 
+@@ -740,6 +746,8 @@ mtk_wed_hw_init_early(struct mtk_wed_device *dev)
+ 		 MTK_WDMA_GLO_CFG_RX_INFO1_PRERES |
+ 		 MTK_WDMA_GLO_CFG_RX_INFO2_PRERES |
+ 		 MTK_WDMA_GLO_CFG_RX_INFO3_PRERES);
++
++	return 0;
+ }
+ 
+ /* -------------------------------------------------------------------------
+@@ -839,8 +847,8 @@ mtk_wed_ring_alloc(struct mtk_wed_device *dev, struct mtk_wed_ring *ring,
+  * DMA reset
+  * ------------------------------------------------------------------------- */
+ 
+-static void
+-mtk_wed_reset_dma(struct mtk_wed_device *dev)
++static int
++__mtk_wed_reset_dma(struct mtk_wed_device *dev, bool checked)
+ {
+ 	u32 val;
+ 	int i;
+@@ -857,20 +865,27 @@ mtk_wed_reset_dma(struct mtk_wed_device *dev)
+ 
+ 	/* 1. Reset WED TX DMA */
+ 	wed_clr(dev, MTK_WED_GLO_CFG, MTK_WED_GLO_CFG_TX_DMA_EN);
+-	mtk_wed_poll_busy(dev, MTK_WED_GLO_CFG,
+-			  MTK_WED_GLO_CFG_TX_DMA_BUSY);
+-	mtk_wed_reset(dev, MTK_WED_RESET_WED_TX_DMA);
++	if (mtk_wed_poll_busy(dev, MTK_WED_GLO_CFG,
++			  MTK_WED_GLO_CFG_TX_DMA_BUSY) && checked)
++		return -ETIMEDOUT;
++	if (mtk_wed_reset(dev, MTK_WED_RESET_WED_TX_DMA) && checked)
++		return -ETIMEDOUT;
+ 
+ 	/* 2. Reset WDMA RX DMA & INT agent */
+-	mtk_wdma_rx_reset(dev);
++	if (mtk_wdma_rx_reset(dev, checked) && checked)
++		return -ETIMEDOUT;
+ 	wed_clr(dev, MTK_WED_WDMA_GLO_CFG, MTK_WED_WDMA_GLO_CFG_RX_DRV_EN);
+-	mtk_wed_poll_busy(dev, MTK_WED_WDMA_GLO_CFG,
+-			  MTK_WED_WDMA_GLO_CFG_RX_DRV_BUSY);
++	if (mtk_wed_poll_busy(dev, MTK_WED_WDMA_GLO_CFG,
++			  MTK_WED_WDMA_GLO_CFG_RX_DRV_BUSY) && checked)
++		return -ETIMEDOUT;
+ 	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WDMA_INT_AGENT_EN);
+-	mtk_wed_poll_busy(dev, MTK_WED_CTRL,
+-			  MTK_WED_CTRL_WDMA_INT_AGENT_BUSY);
+-	mtk_wed_reset(dev, MTK_WED_RESET_WDMA_INT_AGENT);
+-	mtk_wed_reset(dev, MTK_WED_RESET_WDMA_RX_DRV);
++	if (mtk_wed_poll_busy(dev, MTK_WED_CTRL,
++			  MTK_WED_CTRL_WDMA_INT_AGENT_BUSY) && checked)
++		return -ETIMEDOUT;
++	if (mtk_wed_reset(dev, MTK_WED_RESET_WDMA_INT_AGENT) && checked)
++		return -ETIMEDOUT;
++	if (mtk_wed_reset(dev, MTK_WED_RESET_WDMA_RX_DRV) && checked)
++		return -ETIMEDOUT;
+ 
+ 	/* 3. Reset WED TX-free agent */
+ 	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WED_TX_FREE_AGENT_EN);
+@@ -882,26 +897,38 @@ mtk_wed_reset_dma(struct mtk_wed_device *dev)
+ 			break;
+ 	}
+ 
+-	mtk_wed_reset(dev, MTK_WED_RESET_TX_FREE_AGENT);
++	if (checked && i == 100)
++		return -ETIMEDOUT;
++
++	if (mtk_wed_reset(dev, MTK_WED_RESET_TX_FREE_AGENT) && checked)
++		return -ETIMEDOUT;
+ 	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WED_TX_BM_EN);
+-	mtk_wed_reset(dev, MTK_WED_RESET_TX_BM);
++	if (mtk_wed_reset(dev, MTK_WED_RESET_TX_BM) && checked)
++		return -ETIMEDOUT;
+ 
+ 	/* 4. Reset WED WPDMA TX/RX drivers & INT agent */
+-	mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
+-			  MTK_WED_WPDMA_GLO_CFG_TX_DRV_BUSY);
++	if (mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
++			  MTK_WED_WPDMA_GLO_CFG_TX_DRV_BUSY) && checked)
++		return -ETIMEDOUT;
+ 	wed_clr(dev, MTK_WED_WPDMA_GLO_CFG,
+ 		MTK_WED_WPDMA_GLO_CFG_TX_DRV_EN |
+ 		MTK_WED_WPDMA_GLO_CFG_RX_DRV_EN);
+-	mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
+-			  MTK_WED_WPDMA_GLO_CFG_RX_DRV_BUSY);
++	if (mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
++			  MTK_WED_WPDMA_GLO_CFG_RX_DRV_BUSY) && checked)
++		return -ETIMEDOUT;
+ 	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WPDMA_INT_AGENT_EN);
+-	mtk_wed_poll_busy(dev, MTK_WED_CTRL,
+-			  MTK_WED_CTRL_WPDMA_INT_AGENT_BUSY);
+-	mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_INT_AGENT);
+-	mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_TX_DRV);
+-	mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_RX_DRV);
+-
+-	mtk_wed_hw_init_early(dev);
++	if (mtk_wed_poll_busy(dev, MTK_WED_CTRL,
++			  MTK_WED_CTRL_WPDMA_INT_AGENT_BUSY) && checked)
++		return -ETIMEDOUT;
++	if (mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_INT_AGENT) && checked)
++		return -ETIMEDOUT;
++	if (mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_TX_DRV) && checked)
++		return -ETIMEDOUT;
++	if (mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_RX_DRV) && checked)
++		return -ETIMEDOUT;
++
++	if (mtk_wed_hw_init_early(dev, checked) && checked)
++		return -ETIMEDOUT;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(dev->tx_ring); i++) {
+ 		if (!dev->tx_ring[i].desc)
+@@ -917,6 +944,20 @@ mtk_wed_reset_dma(struct mtk_wed_device *dev)
+ 			wed_r32(dev, MTK_WED_WPDMA_GLO_CFG),
+ 			wdma_r32(dev, MTK_WDMA_GLO_CFG),
+ 			wed_r32(dev, MTK_WED_CTRL));
++
++	return 0;
++}
++
++static void
++mtk_wed_reset_dma(struct mtk_wed_device *dev)
++{
++	__mtk_wed_reset_dma(dev, false);
++}
++
++static int
++mtk_wed_reset_dma_checked(struct mtk_wed_device *dev)
++{
++	return __mtk_wed_reset_dma(dev, true);
+ }
+ 
+ /* -------------------------------------------------------------------------
+@@ -1178,7 +1219,7 @@ mtk_wed_attach(struct mtk_wed_device *dev)
+ 	if (ret)
+ 		goto out;
+ 
+-	mtk_wed_hw_init_early(dev);
++	mtk_wed_hw_init_early(dev, false);
+ 	for (i = 0; i < ARRAY_SIZE(dev->rx_wdma); i++) {
+ 		ret = mtk_wed_wdma_rx_ring_setup(dev, i,
+ 						 MTK_WED_WDMA_RING_SIZE, false);
+@@ -1531,6 +1572,7 @@ static const struct mtk_wed_ops airoha_wed_ops = {
+ 	.start			= mtk_wed_start,
+ 	.stop			= mtk_wed_stop,
+ 	.reset_dma		= mtk_wed_reset_dma,
++	.reset_dma_checked	= mtk_wed_reset_dma_checked,
+ 	.reg_read		= wed_r32,
+ 	.reg_write		= wed_w32,
+ 	.irq_get		= mtk_wed_irq_get,
+diff --git a/include/linux/soc/mediatek/mtk_wed.h b/include/linux/soc/mediatek/mtk_wed.h
+index 7425448..9dc5bd6 100644
+--- a/include/linux/soc/mediatek/mtk_wed.h
++++ b/include/linux/soc/mediatek/mtk_wed.h
+@@ -237,6 +237,7 @@ struct mtk_wed_ops {
+ 			 bool (*match)(const struct cfg80211_flow_info *info,
+ 				       bool rx, void *arg),
+ 			 void *arg);
++	int (*reset_dma_checked)(struct mtk_wed_device *dev);
+ };
+ 
+ extern const struct mtk_wed_ops __rcu *mtk_soc_wed_ops;

@@ -1,0 +1,387 @@
+Subject: net: airoha: serialize PPE flow replacement and retirement
+
+From ser-review 178-ppe, 181, 184 and 186. Revert this patch as a unit.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 968c077..4ac9044 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -5021,7 +5021,6 @@ static int airoha_probe(struct platform_device *pdev)
+ 	/* Enable threaded NAPI by default */
+ 	eth->napi_dev->threaded = true;
+ 	strscpy(eth->napi_dev->name, "qdma_eth", sizeof(eth->napi_dev->name));
+-	platform_set_drvdata(pdev, eth);
+ 
+ 	err = airoha_hw_init(pdev, eth);
+ 	if (err)
+@@ -5063,6 +5062,8 @@ static int airoha_probe(struct platform_device *pdev)
+ 	if (err)
+ 		goto error_napi_stop;
+ 
++	/* Publish the supplier only after PPE, WED and ports are ready. */
++	platform_set_drvdata(pdev, eth);
+ 	return 0;
+ 
+ error_napi_stop:
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 4197cce..53c8be7 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1122,9 +1122,9 @@ static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
+ 	spin_unlock_bh(&ppe_lock);
+ }
+ 
+-void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
++static void airoha_ppe_purge_flows(struct airoha_eth *eth,
++				   struct airoha_gdm_dev *dev)
+ {
+-	struct airoha_eth *eth = dev->eth;
+ 	struct airoha_flow_table_entry *e, *tmp;
+ 	struct rhashtable_iter iter;
+ 	LIST_HEAD(remove_list);
+@@ -1140,7 +1140,8 @@ void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
+ 	while ((e = rhashtable_walk_next(&iter))) {
+ 		if (IS_ERR(e))
+ 			continue;
+-		if (e->egress_dev == dev)
++		/* A resize can rewind the walker after -EAGAIN. */
++		if ((!dev || e->egress_dev == dev) && list_empty(&e->gc_node))
+ 			list_add_tail(&e->gc_node, &remove_list);
+ 	}
+ 	rhashtable_walk_stop(&iter);
+@@ -1152,13 +1153,22 @@ void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
+ 	 */
+ 	list_for_each_entry_safe(e, tmp, &remove_list, gc_node) {
+ 		list_del_init(&e->gc_node);
++		if (WARN_ON_ONCE(rhashtable_remove_fast(&eth->flow_table, &e->node,
++							airoha_flow_table_params)))
++			continue;
+ 		airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
+-		rhashtable_remove_fast(&eth->flow_table, &e->node,
+-				       airoha_flow_table_params);
+ 		kfree(e);
++		cond_resched();
+ 	}
+ }
+ 
++void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
++{
++	lockdep_assert_held(&flow_offload_mutex);
++	if (dev->eth->ppe && !READ_ONCE(dev->eth->ppe->intra_stopping))
++		airoha_ppe_purge_flows(dev->eth, dev);
++}
++
+ static int
+ airoha_ppe_foe_commit_subflow_entry(struct airoha_ppe *ppe,
+ 				    struct airoha_flow_table_entry *e,
+@@ -1239,8 +1249,16 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 	bool commit_done = false;
+ 	struct hlist_node *n;
+ 	u32 index, state;
++	u16 now;
+ 
+ 	spin_lock_bh(&ppe_lock);
++	if (ppe->intra_stopping || !READ_ONCE(ppe->hw_initialized))
++		goto unlock;
++	/* Concurrent RX queues can both pass the lockless throttle. */
++	now = (u16)jiffies;
++	if ((u16)(now - ppe->foe_check_time[hash]) < HZ / 10)
++		goto unlock;
++	WRITE_ONCE(ppe->foe_check_time[hash], now);
+ 
+ 	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
+ 	if (!hwe)
+@@ -1314,20 +1332,33 @@ static int
+ airoha_ppe_foe_l2_flow_commit_entry(struct airoha_ppe *ppe,
+ 				    struct airoha_flow_table_entry *e)
+ {
+-	struct airoha_flow_table_entry *prev;
++	struct airoha_flow_table_entry *prev, *flow;
++	struct hlist_node *next;
++	int err = 0;
+ 
++	lockdep_assert_held(&flow_offload_mutex);
+ 	e->type = FLOW_TYPE_L2;
++	/* Serialize key replacement with RX lookup and subflow creation. */
++	spin_lock_bh(&ppe_lock);
+ 	prev = rhashtable_lookup_get_insert_fast(&ppe->l2_flows, &e->l2_node,
+ 						 airoha_l2_flow_table_params);
+-	if (!prev)
+-		return 0;
+-
+-	if (IS_ERR(prev))
+-		return PTR_ERR(prev);
++	if (IS_ERR_OR_NULL(prev)) {
++		err = PTR_ERR_OR_ZERO(prev);
++		goto out;
++	}
+ 
+-	return rhashtable_replace_fast(&ppe->l2_flows, &prev->l2_node,
+-				       &e->l2_node,
+-				       airoha_l2_flow_table_params);
++	err = rhashtable_replace_fast(&ppe->l2_flows, &prev->l2_node,
++				      &e->l2_node, airoha_l2_flow_table_params);
++	if (!err) {
++		/* The old cookie survives until TC destroy, but its forwarding
++		 * actions must no longer be used by learned subflows.
++		 */
++		hlist_for_each_entry_safe(flow, next, &prev->l2_flows, l2_subflow_node)
++			airoha_ppe_foe_remove_flow(ppe, flow);
++	}
++out:
++	spin_unlock_bh(&ppe_lock);
++	return err;
+ }
+ 
+ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
+@@ -2165,9 +2196,9 @@ static void airoha_intra_gc(struct work_struct *work)
+ 
+ 	for (bucket = 0; bucket < ARRAY_SIZE(ppe->intra_flows); bucket++) {
+ 		spin_lock_bh(&ppe_lock);
+-		if (ppe->intra_stopping) {
++		if (ppe->intra_stopping || !ppe->intra_count) {
+ 			spin_unlock_bh(&ppe_lock);
+-			return;
++			break;
+ 		}
+ 		hlist_for_each_entry_safe(flow, next, &ppe->intra_flows[bucket], node) {
+ 			unsigned long active = flow->last_jiffies;
+@@ -2230,10 +2261,24 @@ static void airoha_intra_gc(struct work_struct *work)
+ static int airoha_intra_show(struct seq_file *seq, void *unused)
+ {
+ 	struct airoha_ppe *ppe = seq->private;
+-	struct airoha_intra_flow *flow;
+-	unsigned int bucket;
++	struct airoha_intra_flow *flow, *snapshot;
++	unsigned int bucket, count = 0, capacity, i;
+ 
++	/* Size outside the data path. Retry if more flows arrived while
++	 * allocating. The admission limit bounds both memory and retries.
++	 */
++	capacity = 0;
++	snapshot = NULL;
+ 	spin_lock_bh(&ppe_lock);
++	while (capacity < ppe->intra_count) {
++		capacity = max(ppe->intra_count, min_t(unsigned int, 2 * capacity, AIROHA_INTRA_LIMIT));
++		spin_unlock_bh(&ppe_lock);
++		kvfree(snapshot);
++		snapshot = kvmalloc_array(capacity, sizeof(*snapshot), GFP_KERNEL);
++		if (!snapshot)
++			return -ENOMEM;
++		spin_lock_bh(&ppe_lock);
++	}
+ 	seq_printf(seq, "observed=%llu installed=%llu nf_evicted=%llu fin_removed=%llu\n",
+ 		   ppe->intra_observed, ppe->intra_installed,
+ 		   ppe->intra_nf_evicted, ppe->intra_fin_removed);
+@@ -2249,33 +2294,44 @@ static int airoha_intra_show(struct seq_file *seq, void *unused)
+ 		   ppe->intra_udp_rejected_quota, ppe->intra_udp_expired);
+ 	for (bucket = 0; bucket < ARRAY_SIZE(ppe->intra_flows); bucket++) {
+ 		hlist_for_each_entry(flow, &ppe->intra_flows[bucket], node) {
+-			__be32 source = htonl(flow->key.addr[0]);
+-			__be32 dest = htonl(flow->key.addr[1]);
+-
+-			seq_printf(seq, "proto=%s v%u ",
+-				   flow->key.protocol == IPPROTO_UDP ? "udp" : "tcp",
+-				   flow->key.family == AF_INET6 ? 6 : 4);
+-			if (flow->key.family == AF_INET6)
+-				seq_printf(seq, "[%pI6c]:%u [%pI6c]:%u smac_id=%u/%u ",
+-					   &flow->key.addr6[0], flow->key.port[0],
+-					   &flow->key.addr6[1], flow->key.port[1],
+-					   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
+-							 flow->template[0].ipv6.l2.src_mac_hi),
+-					   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
+-							 flow->template[1].ipv6.l2.src_mac_hi));
+-			else
+-				seq_printf(seq, "%pI4:%u %pI4:%u ",
+-					   &source, flow->key.port[0],
+-					   &dest, flow->key.port[1]);
+-			seq_printf(seq, "state=%u slots=%04x/%04x gen=%llu/%llu wcid=%u/%u bss=%u wed=%u ib1=%08x/%08x\n",
+-				   flow->tcp.state, flow->slot[0], flow->slot[1],
+-				   flow->slot_gen[0], flow->slot_gen[1],
+-				   flow->meta.wcid[0], flow->meta.wcid[1],
+-				   flow->meta.bss_idx, flow->meta.wed_id,
+-				   flow->ib1[0], flow->ib1[1]);
++			if (WARN_ON_ONCE(count == capacity))
++				goto copied;
++			snapshot[count++] = *flow;
+ 		}
+ 	}
++copied:
+ 	spin_unlock_bh(&ppe_lock);
++
++	for (i = 0; i < count && !seq_has_overflowed(seq); i++) {
++		__be32 source, dest;
++
++		flow = &snapshot[i];
++		source = htonl(flow->key.addr[0]);
++		dest = htonl(flow->key.addr[1]);
++
++		seq_printf(seq, "proto=%s v%u ",
++			   flow->key.protocol == IPPROTO_UDP ? "udp" : "tcp",
++			   flow->key.family == AF_INET6 ? 6 : 4);
++		if (flow->key.family == AF_INET6)
++			seq_printf(seq, "[%pI6c]:%u [%pI6c]:%u smac_id=%u/%u ",
++				   &flow->key.addr6[0], flow->key.port[0],
++				   &flow->key.addr6[1], flow->key.port[1],
++				   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
++						 flow->template[0].ipv6.l2.src_mac_hi),
++				   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
++						 flow->template[1].ipv6.l2.src_mac_hi));
++		else
++			seq_printf(seq, "%pI4:%u %pI4:%u ",
++				   &source, flow->key.port[0],
++				   &dest, flow->key.port[1]);
++		seq_printf(seq, "state=%u slots=%04x/%04x gen=%llu/%llu wcid=%u/%u bss=%u wed=%u ib1=%08x/%08x\n",
++			   flow->tcp.state, flow->slot[0], flow->slot[1],
++			   flow->slot_gen[0], flow->slot_gen[1],
++			   flow->meta.wcid[0], flow->meta.wcid[1],
++			   flow->meta.bss_idx, flow->meta.wed_id,
++			   flow->ib1[0], flow->ib1[1]);
++	}
++	kvfree(snapshot);
+ 	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(airoha_intra);
+@@ -2296,7 +2352,7 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 	int err, i, offload_type;
+ 	u16 addr_type = 0;
+ 
+-	if (rhashtable_lookup(&eth->flow_table, &f->cookie,
++	if (rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+ 			      airoha_flow_table_params))
+ 		return -EEXIST;
+ 
+@@ -2484,19 +2540,22 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 	e->egress_dev = egress_dev;
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
+ 
+-	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
++	/* TC readers hold flow_offload_mutex. Reserve the cookie before
++	 * changing the RX-visible index or invalidating an existing FOE.
++	 */
++	lockdep_assert_held(&flow_offload_mutex);
++	err = rhashtable_lookup_insert_fast(&eth->flow_table, &e->node,
++					    airoha_flow_table_params);
+ 	if (err)
+ 		goto free_entry;
+ 
+-	err = rhashtable_insert_fast(&eth->flow_table, &e->node,
+-				     airoha_flow_table_params);
+-	if (err < 0)
+-		goto remove_foe_entry;
+-
+-	return 0;
++	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
++	if (!err)
++		return 0;
+ 
+-remove_foe_entry:
+-	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
++	if (WARN_ON_ONCE(rhashtable_remove_fast(&eth->flow_table, &e->node,
++						airoha_flow_table_params)))
++		return err;
+ free_entry:
+ 	kfree(e);
+ 
+@@ -2507,15 +2566,18 @@ static int airoha_ppe_flow_offload_destroy(struct airoha_eth *eth,
+ 					   struct flow_cls_offload *f)
+ {
+ 	struct airoha_flow_table_entry *e;
++	int err;
+ 
+-	e = rhashtable_lookup(&eth->flow_table, &f->cookie,
++	e = rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+ 			      airoha_flow_table_params);
+ 	if (!e)
+ 		return -ENOENT;
+ 
++	err = rhashtable_remove_fast(&eth->flow_table, &e->node,
++				     airoha_flow_table_params);
++	if (err)
++		return err;
+ 	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
+-	rhashtable_remove_fast(&eth->flow_table, &e->node,
+-			       airoha_flow_table_params);
+ 	kfree(e);
+ 
+ 	return 0;
+@@ -2571,7 +2633,7 @@ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
+ 	struct airoha_flow_table_entry *e;
+ 	u32 idle;
+ 
+-	e = rhashtable_lookup(&eth->flow_table, &f->cookie,
++	e = rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+ 			      airoha_flow_table_params);
+ 	if (!e)
+ 		return -ENOENT;
+@@ -2967,7 +3029,9 @@ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data)
+ 
+ 	mutex_lock(&flow_offload_mutex);
+ 
+-	if (!eth->ppe->hw_initialized)
++	if (READ_ONCE(eth->ppe->intra_stopping))
++		err = -ESHUTDOWN;
++	else if (!eth->ppe->hw_initialized)
+ 		err = airoha_ppe_offload_setup(eth);
+ 	if (!err)
+ 		err = airoha_ppe_flow_offload_cmd(eth, type_data);
+@@ -3117,11 +3181,10 @@ static void airoha_ppe_check_skb_internal(struct airoha_ppe_dev *dev,
+ 		return;
+ 
+ 	now = (u16)jiffies;
+-	diff = now - ppe->foe_check_time[hash];
++	diff = now - READ_ONCE(ppe->foe_check_time[hash]);
+ 	if (diff < HZ / 10)
+ 		return;
+ 
+-	ppe->foe_check_time[hash] = now;
+ 	airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan, fin_relearn);
+ }
+ 
+@@ -3169,6 +3232,7 @@ struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
+ 	struct platform_device *pdev;
+ 	struct device_node *np;
+ 	struct airoha_eth *eth;
++	int err = -ENODEV;
+ 
+ 	np = of_parse_phandle(dev->of_node, "airoha,eth", 0);
+ 	if (!np)
+@@ -3188,8 +3252,10 @@ struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
+ 	}
+ 
+ 	eth = platform_get_drvdata(pdev);
+-	if (!eth)
++	if (!eth || !eth->ppe) {
++		err = -EPROBE_DEFER;
+ 		goto error_module_put;
++	}
+ 
+ 	if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_SUPPLIER)) {
+ 		dev_err(&pdev->dev,
+@@ -3205,7 +3271,7 @@ error_module_put:
+ error_pdev_put:
+ 	platform_device_put(pdev);
+ 
+-	return ERR_PTR(-ENODEV);
++	return ERR_PTR(err);
+ }
+ EXPORT_SYMBOL_GPL(airoha_ppe_get_dev);
+ 
+@@ -3313,7 +3379,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 	bool was_initialized;
+ 
+ 	spin_lock_bh(&ppe_lock);
+-	ppe->intra_stopping = true;
++	WRITE_ONCE(ppe->intra_stopping, true);
+ 	spin_unlock_bh(&ppe_lock);
+ 	cancel_delayed_work_sync(&ppe->intra_gc);
+ 	spin_lock_bh(&ppe_lock);
+@@ -3323,6 +3389,8 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 	spin_unlock_bh(&ppe_lock);
+ 
+ 	mutex_lock(&flow_offload_mutex);
++	/* rhashtable_destroy() releases buckets, not the flow objects. */
++	airoha_ppe_purge_flows(eth, NULL);
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 	was_initialized = ppe->hw_initialized;

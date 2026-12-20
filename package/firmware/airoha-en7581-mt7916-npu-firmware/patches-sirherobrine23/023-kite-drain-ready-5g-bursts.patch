@@ -1,0 +1,107 @@
+--- a/npu_wifi_fwd.c
++++ b/npu_wifi_fwd.c
+@@ -153,8 +153,11 @@
+ 			rxnode_widx_2g = widx;
+ 	} else {
+ 		/* a whole frame; cores 1 and 2 both fill this ring */
+-		if (pinode_lock(&irq_flags))
++		if (pinode_lock(&irq_flags)) {
++			if (band == 1)
++				NDBG_CNT(NC_KITE_PI_LOCK_5G);
+ 			return 1;
++		}
+ 		if (band != 0) {
+ 			widx = pinode_widx_5g;
+ 			node = pinode_base_5g + widx * 16;
+@@ -231,7 +234,7 @@
+  * Host ring drains on core 3
+  * ================================================================ */
+ 
+-void pinode_drain(u32 band)
++static int pinode_drain_one(u32 band)
+ {
+ #if defined(AN7581) && defined(MT7916)
+ 	/* Only core 3 drains both bands. */
+@@ -241,10 +244,10 @@
+ 	u32 *entry;
+ 	u32 ring_size;
+ 	s32 buf_id;
+-	int ret;
++	int ret = -1;
+ 
+ 	if (band > 1 || !(band ? pinode_base_5g : pinode_base_2g))
+-		return;
++		return 0;
+ 	if (band != 0) {
+ 		ridx = pinode_ridx_5g;
+ 		entry = (u32 *)(pinode_base_5g + (u32)ridx * 16);
+@@ -258,7 +261,7 @@
+ 	if (ridx >= ring_size ||
+ 	    !(*(volatile u8 *)((u32)entry + 10) & 1)) {
+ 		wifi_cnt_inc(band == 1, 20);
+-		return;
++		return 0;
+ 	}
+ 
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+@@ -289,7 +292,7 @@
+ 				if (!held_5g)
+ 					NDBG_CNT(NC_KITE_PI_BLOCKED_5G);
+ 				held_5g = 1;
+-				return;
++				return 0;
+ 			}
+ 			if (ret)
+ 				NDBG_CNT(NC_KITE_PI_FAILED_5G);
+@@ -321,6 +324,29 @@
+ 	else
+ 		pinode_ridx_2g = ridx;
+ 	wifi_cnt_inc(band == 1, 20);
++	return ret == 0;
++}
++
++void pinode_drain(u32 band)
++{
++#if defined(AN7581) && defined(MT7916)
++	/* Only drain already queued whole frames. Each successful DMA
++	 * publishes its own descriptor and returns its ID before the next.
++	 * Limit work between 2G, fragment, collector and mailbox passes.
++	 */
++	if (band == 1) {
++		u32 n;
++
++		for (n = 0; n < 8 && rxd_5g_init_done &&
++		     hostadpt_tx_ring_ready && !(wifi_debug_flags & 2); n++)
++			if (!pinode_drain_one(1))
++				break;
++		if (n == 8)
++			NDBG_CNT(NC_KITE_PI_BATCH_5G);
++		return;
++	}
++#endif
++	pinode_drain_one(band);
+ }
+ 
+ static int rxnode_submit(u32 node, u32 band)
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -797,7 +797,8 @@
+ 	NC_KITE_RX_KICK_2G, NC_KITE_RX_KICK_5G,
+ 	NC_KITE_PI_BLOCKED_5G, NC_KITE_PI_RESUMED_5G,
+ 	NC_KITE_PI_FULL_5G, NC_KITE_PI_FAILED_5G,
+-	/* Preserve slots 54..91 for later queue diagnostics. */
++	NC_KITE_PI_BATCH_5G, NC_KITE_PI_LOCK_5G, NC_KITE_RX_NOID_5G,
++	/* Preserve slots 57..91 for later queue diagnostics. */
+ 	NC_KITE_INIT_2G = 92, NC_KITE_INIT_5G,
+ 	NC_KITE_PROGRESS_2G, NC_KITE_PROGRESS_5G,
+ 	NC_MAX = 96,
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -722,6 +722,7 @@
+ 	next = (ridx >= KITE_RX_RING_LAST) ? 0 : ridx + 1;
+ 	id = buf_id_alloc_hw(0, 1);
+ 	if (id == -1) {
++		NDBG_CNT(NC_KITE_RX_NOID_5G);
+ 		ba_flush_all(1);
+ 		*(u16 *)(desc + 6) = (*(u16 *)(desc + 6) & 0x4000) |
+ 				     KITE_RX_BUF_LEN;

@@ -1,0 +1,282 @@
+Subject: [PATCH CANDIDATE] net: airoha: confirm QDMA idle before reclaiming ring memory
+
+After 179. Fence TX producers and poll both directions before unmapping.
+On timeout retain coherent allocations and packet mappings, including
+during devres teardown. A failed stop requires reboot. Check both SoCs
+under DMA load and partial probe failure before promotion.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index e4a1243..55864f3 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1189,6 +1189,45 @@ static int airoha_qdma_rx_napi_poll(struct napi_struct *napi, int budget)
+ 	return done;
+ }
+ 
++struct airoha_qdma_mem {
++	struct airoha_qdma *qdma;
++	size_t size;
++	void *cpu;
++	dma_addr_t dma;
++};
++
++static void airoha_qdma_free_mem(void *data)
++{
++	struct airoha_qdma_mem *mem = data;
++
++	/* A failed stop must also prevent automatic release at unbind. */
++	if (!mem->qdma->dma_unconfirmed)
++		dma_free_coherent(mem->qdma->eth->dev, mem->size, mem->cpu,
++				  mem->dma);
++}
++
++static void *airoha_qdma_alloc(struct airoha_qdma *qdma, size_t size,
++			       dma_addr_t *addr)
++{
++	struct device *dev = qdma->eth->dev;
++	struct airoha_qdma_mem *mem;
++
++	mem = devm_kzalloc(dev, sizeof(*mem), GFP_KERNEL);
++	if (!mem)
++		return NULL;
++
++	mem->qdma = qdma;
++	mem->size = size;
++	mem->cpu = dma_alloc_coherent(dev, size, &mem->dma, GFP_KERNEL);
++	if (!mem->cpu)
++		return NULL;
++	if (devm_add_action_or_reset(dev, airoha_qdma_free_mem, mem))
++		return NULL;
++
++	*addr = mem->dma;
++	return mem->cpu;
++}
++
+ static int airoha_qdma_init_rx_queue(struct airoha_queue *q,
+ 				     struct airoha_qdma *qdma, int ndesc)
+ {
+@@ -1213,8 +1252,7 @@ static int airoha_qdma_init_rx_queue(struct airoha_queue *q,
+ 	if (!q->entry)
+ 		return -ENOMEM;
+ 
+-	q->desc = dmam_alloc_coherent(eth->dev, ndesc * sizeof(*q->desc),
+-				      &dma_addr, GFP_KERNEL);
++	q->desc = airoha_qdma_alloc(qdma, ndesc * sizeof(*q->desc), &dma_addr);
+ 	if (!q->desc)
+ 		return -ENOMEM;
+ 
+@@ -1539,8 +1577,7 @@ static int airoha_qdma_init_tx_queue(struct airoha_queue *q,
+ 	if (!q->entry)
+ 		return -ENOMEM;
+ 
+-	q->desc = dmam_alloc_coherent(eth->dev, size * sizeof(*q->desc),
+-				      &dma_addr, GFP_KERNEL);
++	q->desc = airoha_qdma_alloc(qdma, size * sizeof(*q->desc), &dma_addr);
+ 	if (!q->desc)
+ 		return -ENOMEM;
+ 
+@@ -1572,8 +1609,7 @@ static int airoha_qdma_tx_irq_init(struct airoha_tx_irq_queue *irq_q,
+ 	struct airoha_eth *eth = qdma->eth;
+ 	dma_addr_t dma_addr;
+ 
+-	irq_q->q = dmam_alloc_coherent(eth->dev, size * sizeof(u32),
+-				       &dma_addr, GFP_KERNEL);
++	irq_q->q = airoha_qdma_alloc(qdma, size * sizeof(u32), &dma_addr);
+ 	if (!irq_q->q)
+ 		return -ENOMEM;
+ 
+@@ -1614,18 +1650,39 @@ static int airoha_qdma_init_tx(struct airoha_qdma *qdma)
+ 	return 0;
+ }
+ 
+-static void airoha_qdma_tx_cleanup(struct airoha_qdma *qdma)
++static int airoha_qdma_wait_idle(struct airoha_qdma *qdma)
+ {
++	u32 enable = GLOBAL_CFG_TX_DMA_EN_MASK | GLOBAL_CFG_RX_DMA_EN_MASK;
++	u32 busy = GLOBAL_CFG_TX_DMA_BUSY_MASK | GLOBAL_CFG_RX_DMA_BUSY_MASK;
+ 	u32 status;
++
++	airoha_qdma_clear(qdma, REG_QDMA_GLOBAL_CFG, enable);
++	return read_poll_timeout(airoha_qdma_rr, status, !(status & (enable | busy)),
++				 USEC_PER_MSEC, 50 * USEC_PER_MSEC, true,
++				 qdma, REG_QDMA_GLOBAL_CFG);
++}
++
++static void airoha_qdma_tx_cleanup(struct airoha_qdma *qdma)
++{
+ 	int i;
+ 
+-	airoha_qdma_clear(qdma, REG_QDMA_GLOBAL_CFG,
+-			  GLOBAL_CFG_TX_DMA_EN_MASK);
+-	if (read_poll_timeout(airoha_qdma_rr, status,
+-			      !(status & GLOBAL_CFG_TX_DMA_BUSY_MASK),
+-			      USEC_PER_MSEC, 50 * USEC_PER_MSEC, true,
+-			      qdma, REG_QDMA_GLOBAL_CFG))
+-		dev_warn(qdma->eth->dev, "QDMA TX DMA busy timeout\n");
++	/* Drain any producer already holding the TX lock before polling. */
++	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
++		struct airoha_queue *q = &qdma->q_tx[i];
++
++		if (!q->ndesc)
++			continue;
++		spin_lock_bh(&q->lock);
++		q->flushing = true;
++		spin_unlock_bh(&q->lock);
++	}
++
++	if (airoha_qdma_wait_idle(qdma)) {
++		qdma->dma_unconfirmed = true;
++		dev_err(qdma->eth->dev,
++			"QDMA stop timed out, retaining DMA memory until reboot\n");
++		return;
++	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
+ 		struct airoha_queue *q = &qdma->q_tx[i];
+@@ -1637,7 +1694,6 @@ static void airoha_qdma_tx_cleanup(struct airoha_qdma *qdma)
+ 
+ 		spin_lock_bh(&q->lock);
+ 
+-		q->flushing = true;
+ 		for (j = 0; j < q->ndesc; j++) {
+ 			struct airoha_queue_entry *e = &q->entry[j];
+ 			struct airoha_qdma_desc *desc = &q->desc[j];
+@@ -1686,11 +1742,11 @@ static void airoha_qdma_tx_cleanup(struct airoha_qdma *qdma)
+ 
+ static int airoha_qdma_init_hfwd_queues(struct airoha_qdma *qdma)
+ {
+-	int size, index, num_desc = HW_DSCP_NUM;
++	int size, index, err, num_desc = HW_DSCP_NUM;
+ 	struct airoha_eth *eth = qdma->eth;
+ 	int id = qdma - &eth->qdma[0];
+ 	u32 status, buf_size;
+-	dma_addr_t dma_addr;
++	dma_addr_t dma_addr, buf_addr;
+ 	const char *name;
+ 
+ 	name = devm_kasprintf(eth->dev, GFP_KERNEL, "qdma%d-buf", id);
+@@ -1721,20 +1777,24 @@ static int airoha_qdma_init_hfwd_queues(struct airoha_qdma *qdma)
+ 		/* Compute the number of hw descriptors according to the
+ 		 * reserved memory size and the payload buffer size
+ 		 */
++		if (rmem->size < buf_size ||
++		    div_u64(rmem->size, buf_size) > FIELD_MAX(HW_FWD_DESC_NUM_MASK) ||
++		    rmem->base > U32_MAX || rmem->size - 1 > U32_MAX - rmem->base)
++			return -ERANGE;
+ 		num_desc = div_u64(rmem->size, buf_size);
+ 	} else {
+ 		size = buf_size * num_desc;
+-		if (!dmam_alloc_coherent(eth->dev, size, &dma_addr,
+-					 GFP_KERNEL))
++		if (!airoha_qdma_alloc(qdma, size, &dma_addr))
+ 			return -ENOMEM;
+ 	}
+ 
+-	airoha_qdma_wr(qdma, REG_FWD_BUF_BASE, dma_addr);
++	buf_addr = dma_addr;
+ 
+ 	size = num_desc * sizeof(struct airoha_qdma_fwd_desc);
+-	if (!dmam_alloc_coherent(eth->dev, size, &dma_addr, GFP_KERNEL))
++	if (!airoha_qdma_alloc(qdma, size, &dma_addr))
+ 		return -ENOMEM;
+ 
++	airoha_qdma_wr(qdma, REG_FWD_BUF_BASE, buf_addr);
+ 	airoha_qdma_wr(qdma, REG_FWD_DSCP_BASE, dma_addr);
+ 	/* QDMA0: 2KB. QDMA1: 1KB */
+ 	airoha_qdma_rmw(qdma, REG_HW_FWD_DSCP_CFG,
+@@ -1748,10 +1808,15 @@ static int airoha_qdma_init_hfwd_queues(struct airoha_qdma *qdma)
+ 			FIELD_PREP(HW_FWD_DESC_NUM_MASK, num_desc) |
+ 			LMGR_INIT_START | LMGR_SRAM_MODE_MASK);
+ 
+-	return read_poll_timeout(airoha_qdma_rr, status,
++	err = read_poll_timeout(airoha_qdma_rr, status,
+ 				 !(status & LMGR_INIT_START), USEC_PER_MSEC,
+ 				 30 * USEC_PER_MSEC, true, qdma,
+ 				 REG_LMGR_INIT_CFG);
++	if (err) {
++		qdma->dma_unconfirmed = true;
++		dev_err(eth->dev, "QDMA forwarding init timed out, retaining DMA memory\n");
++	}
++	return err;
+ }
+ 
+ static void airoha_qdma_init_lan_sram_congestion(struct airoha_qdma *qdma)
+@@ -2123,6 +2188,11 @@ static int airoha_qdma_init(struct platform_device *pdev,
+ 		return dev_err_probe(eth->dev, PTR_ERR(qdma->regs),
+ 				     "failed to iomap qdma%d regs\n", id);
+ 
++	/* Do not publish new ring bases over a running engine. */
++	err = airoha_qdma_wait_idle(qdma);
++	if (err)
++		return err;
++
+ 	err = airoha_qdma_init_irq_banks(pdev, qdma);
+ 	if (err)
+ 		return err;
+@@ -2168,30 +2238,22 @@ static void airoha_qdma_release_irqs(struct airoha_qdma *qdma)
+ 	}
+ }
+ 
+-static void airoha_qdma_cleanup(struct airoha_eth *eth,
+-				struct airoha_qdma *qdma)
++static void airoha_qdma_cleanup(struct airoha_qdma *qdma)
+ {
+ 	int i;
+ 
+ 	/* Also covers probe failures before NAPI was enabled. */
+ 	airoha_qdma_release_irqs(qdma);
+-	if (test_bit(DEV_STATE_INITIALIZED, &eth->state)) {
+-		u32 status;
+-
+-		airoha_qdma_clear(qdma, REG_QDMA_GLOBAL_CFG,
+-				  GLOBAL_CFG_RX_DMA_EN_MASK);
+-		if (read_poll_timeout(airoha_qdma_rr, status,
+-				      !(status & GLOBAL_CFG_RX_DMA_BUSY_MASK),
+-				      USEC_PER_MSEC, 50 * USEC_PER_MSEC, true,
+-				      qdma, REG_QDMA_GLOBAL_CFG))
+-			dev_warn(eth->dev, "QDMA RX DMA busy timeout\n");
+-	}
+-
+ 	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+ 		if (!qdma->q_rx[i].ndesc)
+ 			continue;
+ 
++		/* A retained pool must not keep a pointer to the freed NAPI. */
++		if (qdma->dma_unconfirmed)
++			page_pool_disable_direct_recycling(qdma->q_rx[i].page_pool);
+ 		netif_napi_del(&qdma->q_rx[i].napi);
++		if (qdma->dma_unconfirmed)
++			continue;
+ 		airoha_qdma_cleanup_rx_queue(&qdma->q_rx[i]);
+ 		if (qdma->q_rx[i].page_pool) {
+ 			page_pool_destroy(qdma->q_rx[i].page_pool);
+@@ -2251,7 +2313,7 @@ static int airoha_hw_init(struct platform_device *pdev,
+ 	return 0;
+ error:
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+-		airoha_qdma_cleanup(eth, &eth->qdma[i]);
++		airoha_qdma_cleanup(&eth->qdma[i]);
+ 
+ 	return err;
+ }
+@@ -2261,7 +2323,7 @@ static void airoha_hw_cleanup(struct airoha_eth *eth)
+ 	int i;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+-		airoha_qdma_cleanup(eth, &eth->qdma[i]);
++		airoha_qdma_cleanup(&eth->qdma[i]);
+ 	airoha_ppe_deinit(eth);
+ }
+ 
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index d572431..997f2fe 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -614,6 +614,7 @@ struct airoha_irq_bank {
+ 
+ struct airoha_qdma {
+ 	struct airoha_eth *eth;
++	bool dma_unconfirmed;
+ 	void __iomem *regs;
+ 
+ 	int users;

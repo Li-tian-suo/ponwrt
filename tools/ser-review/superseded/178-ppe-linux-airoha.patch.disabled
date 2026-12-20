@@ -1,0 +1,58 @@
+Subject: [PATCH CANDIDATE] net: airoha: defer PPE consumers until Ethernet probe completes
+
+After 170. Validate probe ordering and failed transport on both SoCs before promotion.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 65bc382..fe56969 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -4972,7 +4972,6 @@ static int airoha_probe(struct platform_device *pdev)
+ 	/* Enable threaded NAPI by default */
+ 	eth->napi_dev->threaded = true;
+ 	strscpy(eth->napi_dev->name, "qdma_eth", sizeof(eth->napi_dev->name));
+-	platform_set_drvdata(pdev, eth);
+ 
+ 	err = airoha_hw_init(pdev, eth);
+ 	if (err)
+@@ -5014,6 +5013,8 @@ static int airoha_probe(struct platform_device *pdev)
+ 	if (err)
+ 		goto error_napi_stop;
+ 
++	/* Publish the supplier only after PPE, WED and ports are ready. */
++	platform_set_drvdata(pdev, eth);
+ 	return 0;
+ 
+ error_napi_stop:
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 4197cce..0a371fd 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -3169,6 +3169,7 @@ struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
+ 	struct platform_device *pdev;
+ 	struct device_node *np;
+ 	struct airoha_eth *eth;
++	int err = -ENODEV;
+ 
+ 	np = of_parse_phandle(dev->of_node, "airoha,eth", 0);
+ 	if (!np)
+@@ -3188,8 +3189,10 @@ struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
+ 	}
+ 
+ 	eth = platform_get_drvdata(pdev);
+-	if (!eth)
++	if (!eth || !eth->ppe) {
++		err = -EPROBE_DEFER;
+ 		goto error_module_put;
++	}
+ 
+ 	if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_SUPPLIER)) {
+ 		dev_err(&pdev->dev,
+@@ -3205,7 +3208,7 @@ struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
+ error_pdev_put:
+ 	platform_device_put(pdev);
+ 
+-	return ERR_PTR(-ENODEV);
++	return ERR_PTR(err);
+ }
+ EXPORT_SYMBOL_GPL(airoha_ppe_get_dev);
+ 

@@ -1,0 +1,49 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -738,9 +738,26 @@
+ MODULE_PARM_DESC(kite_rx_coalesce, "Use software IRQ coalescing for Kite RX");
+ 
+ static bool npu_enable = true;
+-module_param(npu_enable, bool, 0644);
++static bool npu_explicit;
++
++static int mt7915_set_rx_npu(const char *val, const struct kernel_param *kp)
++{
++	int ret = param_set_bool(val, kp);
++
++	if (!ret)
++		npu_explicit = true;
++	return ret;
++}
++
++static const struct kernel_param_ops mt7915_rx_npu_ops = {
++	.flags = KERNEL_PARAM_OPS_FL_NOARG,
++	.set = mt7915_set_rx_npu,
++	.get = param_get_bool,
++};
++
++module_param_cb(npu_enable, &mt7915_rx_npu_ops, &npu_enable, 0444);
+ MODULE_PARM_DESC(npu_enable,
+-		 "Enable the Airoha NPU Wi-Fi RX offload path (default: 1)");
++		 "RX offload at probe (default off on HG5585F CT with Kite, on elsewhere)");
+ 
+ static bool npu_fast_flag = true;
+ module_param(npu_fast_flag, bool, 0644);
+@@ -782,6 +799,17 @@
+ 	npu = airoha_npu_get(device);
+ 	if (IS_ERR(npu))
+ 		return PTR_ERR(npu);
++	/* Use normal mt76 RX on the affected board. WED TX is independent.
++	 * An explicit boot option still permits testing the Kite handoff.
++	 */
++	if (!npu_explicit && airoha_npu_is_mt7916_kite(npu) &&
++	    of_machine_is_compatible("fiberhome,hg5585f-ct")) {
++		npu_enable = false;
++		dev_info(device, "HG5585F CT: using host RX for Kite\n");
++		err = -EOPNOTSUPP;
++		goto put_npu;
++	}
++
+ 	is_98k = airoha_npu_is_mt7916_rx_only(npu);
+ 	model = (is_98k || airoha_npu_is_mt7916_kite(npu)) ?
+ 		MT7916_NPU_98K_DRIVER_MODEL :

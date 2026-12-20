@@ -2,9 +2,9 @@ Subject: [PATCH] mtd: spinand: add FORESEE F35SQB002G
 
 --- a/drivers/mtd/nand/spi/foresee.c
 +++ b/drivers/mtd/nand/spi/foresee.c
-@@ -78,6 +78,17 @@
- 		SPINAND_PAGE_READ_FROM_CACHE_FAST_1S_1S_1S_OP(0, 1, NULL, 0, 0),
- 		SPINAND_PAGE_READ_FROM_CACHE_1S_1S_1S_OP(0, 1, NULL, 0, 0));
+@@ -70,6 +70,17 @@
+ 	return -EBADMSG;
+ }
  
 +static int f35sqb002g_ecc_get_status(struct spinand_device *spinand, u8 status)
 +{
@@ -20,7 +20,7 @@ Subject: [PATCH] mtd: spinand: add FORESEE F35SQB002G
  static const struct spinand_info foresee_spinand_table[] = {
  	SPINAND_INFO("F35SQA002G",
  		     SPINAND_ID(SPINAND_READID_METHOD_OPCODE_DUMMY, 0x72, 0x72),
-@@ -99,6 +110,16 @@
+@@ -81,6 +92,16 @@
  		     SPINAND_HAS_QE_BIT,
  		     SPINAND_ECCINFO(&f35sqa002g_ooblayout,
  				     f35sqa002g_ecc_get_status)),
@@ -34,6 +34,6 @@ Subject: [PATCH] mtd: spinand: add FORESEE F35SQB002G
 +		     SPINAND_HAS_QE_BIT,
 +		     SPINAND_ECCINFO(&f35sqa002g_ooblayout,
 +				     f35sqb002g_ecc_get_status)),
- 	SPINAND_INFO("FS35ND01G-S1Y2",
- 		     SPINAND_ID(SPINAND_READID_METHOD_OPCODE_DUMMY, 0xea, 0x11),
+ 	SPINAND_INFO("F35SQA001G",
+ 		     SPINAND_ID(SPINAND_READID_METHOD_OPCODE_DUMMY, 0x71, 0x71),
  		     NAND_MEMORG(1, 2048, 64, 64, 1024, 20, 1, 1, 1),

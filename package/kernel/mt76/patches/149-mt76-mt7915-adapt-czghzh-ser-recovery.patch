@@ -1,0 +1,107 @@
+Subject: [PATCH] mt7915: adapt czghzh SER recovery to 98K lifecycle guards
+
+Source: czghzh/ponwrt 63e46786d4955c2bcdb039b0165aa6b5c673bd51
+Stop WED before resetting WFSYS, restore existing radio WED routing,
+and defer 98K NPU restart until MCU firmware has been reloaded. Scope
+radio changes to 98K and preserve existing terminal error containment.
+The companion Airoha WED reset patch carries upstream reset sequencing.
+
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1414,12 +1414,27 @@
+ 		}
+ 	}
+ 
+-	/* load firmware */
+-	ret = mt7915_mcu_init_firmware(dev);
+-	if (ret)
+-		goto out;
+-
+-	/* set the necessary init items */
++	/* load firmware */
++	ret = mt7915_mcu_init_firmware(dev);
++	if (ret)
++		goto out;
++
++	if (mt7915_npu_is_98k(dev)) {
++		ret = mt7915_npu_start(dev);
++		if (ret) {
++			/* RX NAPI was re-enabled for the MCU handshake above. */
++			set_bit(MT76_MCU_RESET, &dev->mphy.state);
++			wake_up(&dev->mt76.mcu.wait);
++			mt76_for_each_q_rx(mdev, i) {
++				if (mdev->q_rx[i].ndesc)
++					napi_disable(&dev->mt76.napi[i]);
++			}
++			mt7915_dma_recovery_fail(dev, ret);
++			return ret;
++		}
++	}
++
++	/* set the necessary init items */
+ 	ret = mt7915_mcu_set_eeprom(dev);
+ 	if (ret)
+ 		goto out;
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -259,8 +259,9 @@
+ 	u32 irq_mask;
+ 	int err;
+ 
+-	if (!reset && test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
+-		err = mt7915_npu_start(dev);
++	if (!reset && test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state) &&
++	    !(mt7915_npu_is_98k(dev) && dev->recovery.hw_full_reset)) {
++		err = mt7915_npu_start(dev);
+ 		if (err)
+ 			return err;
+ 	}
+@@ -652,10 +653,13 @@
+ 	if (mt7915_npu_active(dev)) {
+ 		err = mt7915_npu_stop(dev);
+ 		if (err || !mt7915_npu_is_98k(dev))
+-			return err ? err : -EOPNOTSUPP;
+-	}
+-
+-	/* clean up hw queues */
++			return err ? err : -EOPNOTSUPP;
++	}
++
++	if (mt7915_npu_is_98k(dev) && mtk_wed_device_active(wed))
++		mtk_wed_device_stop(wed);
++
++	/* clean up hw queues */
+ 	for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++) {
+ 		mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[i], true);
+ 		if (mphy_ext)
+@@ -675,8 +679,28 @@
+ 	if (mtk_wed_device_active(wed))
+ 		mtk_wed_device_dma_reset(wed);
+ 
+-	mt7915_dma_disable(dev, force);
+-	mt76_wed_dma_reset(&dev->mt76);
++	mt7915_dma_disable(dev, force);
++
++	/* WFSYS reset clears the radio's WED routing configuration. */
++	if (mt7915_npu_is_98k(dev) && mtk_wed_device_active(wed) &&
++	    !is_mt798x(&dev->mt76)) {
++		u8 wed_control_rx1 = is_mt7915(&dev->mt76) ? 1 : 2;
++
++		mt76_set(dev, MT_WFDMA_HOST_CONFIG,
++			 MT_WFDMA_HOST_CONFIG_WED |
++			 (dev->hif2 ? MT_WFDMA_HOST_CONFIG_PDMA_BAND : 0));
++		mt76_wr(dev, MT_WFDMA_WED_RING_CONTROL,
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX0, 18) |
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX1, 19) |
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_RX1,
++				   wed_control_rx1));
++		if (is_mt7915(&dev->mt76))
++			mt76_rmw(dev, MT_WFDMA0_EXT0_CFG,
++				 MT_WFDMA0_EXT0_RXWB_KEEP,
++				 MT_WFDMA0_EXT0_RXWB_KEEP);
++	}
++
++	mt76_wed_dma_reset(&dev->mt76);
+ 
+ 	/* reset hw queues */
+ 	for (i = 0; i < __MT_TXQ_MAX; i++) {

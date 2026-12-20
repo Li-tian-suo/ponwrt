@@ -1,0 +1,107 @@
+Subject: [PATCH CANDIDATE] mt7915: guard PCI host discovery and retain published legacy BA DMA
+
+After consolidated 175. Keep the legacy BA pool pinned if a later probe stage fails.
+A timed-out mailbox command may have delivered the address. Do not share
+the pool across NPU providers. Recovery of pinned queues requires reboot.
+
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index 1ffc23b..a702c40 100644
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -96,6 +96,7 @@ struct mt7915_npu {
+ 	struct mt7915_npu_queue q[2];
+ 	void *ba;
+ 	dma_addr_t ba_dma;
++	bool ba_published;
+ 	bool published;
+ 	bool started;
+ 	bool retired;
+@@ -251,6 +252,7 @@ unlock:
+ 	spin_unlock_bh(&mt7915_intra_lock);
+ }
+ static unsigned long mt7915_npu_queues;
++static struct airoha_npu *mt7915_npu_owner;
+ /* The legacy firmware exposes one BA spill pool for both channels. */
+ static void *mt7915_npu_ba_pool;
+ static dma_addr_t mt7915_npu_ba_dma;
+@@ -588,17 +590,29 @@ void mt7915_npu_cleanup(struct mt7915_dev *dev)
+ 	}
+ 
+ 	mutex_lock(&mt7915_npu_lock);
+-	if (priv->ba && !--mt7915_npu_ba_users) {
++	/* Firmware may have consumed the BA address even when the mailbox
++	 * timed out before RX rings were published. Pin only the shared pool,
++	 * its provider and the affected queues in that case.
++	 */
++	if (priv->ba && !priv->ba_published && !--mt7915_npu_ba_users) {
+ 		dma_free_coherent(priv->npu->dev, MT7915_NPU_BA_SIZE,
+ 				  mt7915_npu_ba_pool, mt7915_npu_ba_dma);
+ 		mt7915_npu_ba_pool = NULL;
+ 	}
+-	mt7915_npu_queues &= ~priv->queue_mask;
++	if (!priv->ba_published)
++		mt7915_npu_queues &= ~priv->queue_mask;
++	if (!mt7915_npu_queues) {
++		mt7915_npu_owner = NULL;
++		mt7915_npu_memory_initialized = false;
++	}
+ 	mutex_unlock(&mt7915_npu_lock);
+ 	spin_lock_bh(&mt7915_intra_lock);
+ 	dev->npu = NULL;
+ 	spin_unlock_bh(&mt7915_intra_lock);
+-	airoha_npu_put(priv->npu);
++	if (!priv->ba_published)
++		airoha_npu_put(priv->npu);
++	else
++		dev_warn(dev->mt76.dev, "retaining published NPU BA pool until reboot\n");
+ 	if (priv->ppe)
+ 		airoha_ppe_put_dev(priv->ppe);
+ 	kvfree(priv);
+@@ -630,10 +644,12 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 	u8 queue;
+ 	int i, j, err;
+ 
+-	if (!npu_enable)
++	if (!npu_enable || !dev_is_pci(device))
+ 		return -EOPNOTSUPP;
+ 
+ 	bridge = pci_find_host_bridge(to_pci_dev(device)->bus);
++	if (!bridge || !bridge->dev.parent || !bridge->dev.parent->of_node)
++		return -EOPNOTSUPP;
+ 	err = of_address_to_resource(bridge->dev.parent->of_node, 0, &res);
+ 	if (err)
+ 		return err;
+@@ -676,12 +692,15 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 	mutex_lock(&mt7915_npu_lock);
+ 	queue = ffz(mt7915_npu_queues);
+ 	priv->queue_mask = dev->dbdc_support ? GENMASK(1, 0) : BIT(queue);
+-	if (queue >= 2 || (mt7915_npu_queues & priv->queue_mask)) {
++	/* Never share a DMA pool or firmware state across providers. */
++	if ((mt7915_npu_owner && mt7915_npu_owner != npu) ||
++	    queue >= 2 || (mt7915_npu_queues & priv->queue_mask)) {
+ 		mutex_unlock(&mt7915_npu_lock);
+ 		kvfree(priv);
+ 		err = -EBUSY;
+ 		goto put_npu;
+ 	}
++	mt7915_npu_owner = npu;
+ 	mt7915_npu_queues |= priv->queue_mask;
+ 	mutex_unlock(&mt7915_npu_lock);
+ 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
+@@ -743,7 +762,7 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 			err = -ENOMEM;
+ 			goto cleanup;
+ 		}
+-		if (upper_32_bits(priv->ba_dma)) {
++		if (priv->ba_dma > U32_MAX - (MT7915_NPU_BA_SIZE - 1)) {
+ 			err = -EOVERFLOW;
+ 			goto cleanup;
+ 		}
+@@ -860,6 +879,7 @@ int mt7915_npu_init(struct mt7915_dev *dev)
+ 		if (err)
+ 			goto cleanup;
+ 		if (!is_98k) {
++			priv->ba_published = true;
+ 			err = mt7915_npu_send(dev, i,
+ 					      WLAN_FUNC_SET_WAIT_DRAM_BA_NODE_ADDR,
+ 					      lower_32_bits(priv->ba_dma),

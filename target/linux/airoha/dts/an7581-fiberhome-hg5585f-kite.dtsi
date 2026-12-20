@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+// Sirherobrine23/ClankerNPU AN7581 + MT7916 Kite memory layout.
+// 5600 buffer IDs * 4096 bytes = 0x15e0000; reserve 24 MiB.
+// Keep the vendor BA, firmware, QDMA and board identity unchanged.
+/delete-node/ &npu_pkt;
+
+&{/reserved-memory} {
+	npu_kite_pkt: npu-pkt@93800000 {
+		no-map;
+		reg = <0x0 0x93800000 0x0 0x1800000>;
+	};
+};
+
+&npu {
+	memory-region = <&npu_binary>, <&npu_kite_pkt>, <&npu_ba>;
+	memory-region-names = "binary", "pkt", "ba";
+	/delete-property/ airoha,npu-mt7916-rx;
+	airoha,npu-mt7916-kite;
+};

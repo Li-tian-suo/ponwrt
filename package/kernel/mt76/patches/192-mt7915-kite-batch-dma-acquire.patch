@@ -1,0 +1,138 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -85,6 +85,7 @@
+ 	atomic64_t page_handoffs;
+ 	atomic64_t page_fallbacks;
+ 	atomic64_t repoll_frames;
++	atomic64_t rx_groups;
+ 	/* Raw Kite word 2 values, not PPE reasons or FOE indexes. */
+ 	atomic64_t kite_word2[3];
+ };
+@@ -445,6 +446,27 @@
+  * No descriptor or payload reference survives its return to hardware.
+  */
+ #define KITE_RX_GROUP 16
++/* DONE pins each slot until kite_rx_release(). Snapshot only a
++ * contiguous prefix, then acquire the metadata of all observed slots
++ * together. Payload synchronization remains per page.
++ */
++static inline int kite_rx_acquire(struct mt7915_npu_queue *q, u32 *ctrl,
++				  int remaining)
++{
++	unsigned int idx = q->head;
++	int i, limit = min_t(int, remaining, KITE_RX_GROUP);
++
++	for (i = 0; i < limit; i++) {
++		ctrl[i] = READ_ONCE(q->desc[idx].ctrl);
++		if (!(ctrl[i] & MT7915_NPU_RX_DONE))
++			break;
++		idx = (idx + 1) % MT7915_NPU_DESC_NUM;
++	}
++	if (i)
++		dma_rmb();
++	return i;
++}
++
+ static inline void kite_rx_release(struct mt7915_npu_queue *q,
+ 				   enum mt76_rxq_id qid,
+ 				   struct sk_buff **batch, int count, int nr)
+@@ -481,7 +503,9 @@
+ 	unsigned int word2[3] = {}, packets = 0, handoffs = 0, fallbacks = 0;
+ 	struct sk_buff *batch[KITE_RX_GROUP];
+ 	bool bulk = is_kite && q->band == 1 && q->pool;
+-	int staged = 0, consumed = 0;
++	u32 ready[KITE_RX_GROUP];
++	int staged = 0, consumed = 0, available = 0;
++	unsigned int groups = 0;
+ 	int first_pass = 0, before;
+ 	int done = 0;
+ 	s64 max;
+@@ -496,15 +520,25 @@
+ 	while (done < budget) {
+ 		struct mt7915_npu_desc *desc = &q->desc[q->head];
+ 		struct sk_buff *skb;
+-		u32 ctrl = READ_ONCE(desc->ctrl);
+-		u32 info, vendor;
+-		struct page *old_page = q->buf_pages[q->head];
++		u32 ctrl, info, vendor;
++		struct page *old_page;
+ 		bool handed_off;
+ 
+-		if (!(ctrl & MT7915_NPU_RX_DONE))
+-			break;
+-
+-		dma_rmb();
++		if (bulk) {
++			if (!available) {
++				available = kite_rx_acquire(q, ready, budget - done);
++				if (!available)
++					break;
++				groups++;
++			}
++			ctrl = ready[consumed];
++		} else {
++			ctrl = READ_ONCE(desc->ctrl);
++			if (!(ctrl & MT7915_NPU_RX_DONE))
++				break;
++			dma_rmb();
++		}
++		old_page = q->buf_pages[q->head];
+ 		{
+ 			unsigned int cur = (is_98k || is_kite) ?
+ 				FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl) :
+@@ -583,22 +617,19 @@
+ 		/* Count slots separately: invalid frames and partial packets
+ 		 * consume budget and need release even without an skb.
+ 		 */
+-		if (bulk && ++consumed == KITE_RX_GROUP) {
++		if (bulk && ++consumed == available) {
+ 			kite_rx_release(q, qid, batch, consumed, staged);
+-			consumed = staged = 0;
++			available = consumed = staged = 0;
+ 		}
+ 	}
+-	if (consumed) {
+-		kite_rx_release(q, qid, batch, consumed, staged);
+-		consumed = staged = 0;
+-	}
+-
+ 	/* A coalescing timer may poll an empty Kite ring. There is no
+ 	 * changed cursor or queued skb to publish in that case.
+ 	 */
+ 	if (done != before || !is_kite) {
+-		dma_wmb();
+-		regmap_write(npu->regmap, q->regs + 0xc, q->head);
++		if (!bulk) {
++			dma_wmb();
++			regmap_write(npu->regmap, q->regs + 0xc, q->head);
++		}
+ 		mt76_rx_poll_complete(&dev->mt76, qid, napi);
+ 	}
+ 
+@@ -612,6 +643,14 @@
+ 			first_pass = done;
+ 		goto drain;
+ 	}
++	/* Kite checks DONE, not the consumer cursor, for slot ownership.
++	 * Update the interrupt watermark once before completing NAPI.
++	 */
++	if (bulk && done) {
++		dma_wmb();
++		regmap_write(npu->regmap, q->regs + 0xc, q->head);
++		atomic64_add(groups, &q->rx_groups);
++	}
+ 	if (first_pass)
+ 		atomic64_add(done - first_pass, &q->repoll_frames);
+ 
+@@ -1654,8 +1693,9 @@
+ 				   i, !!q->pool, atomic64_read(&q->page_handoffs),
+ 				   atomic64_read(&q->page_fallbacks));
+ 		if (q->band == 1 && airoha_npu_is_mt7916_kite(priv->npu))
+-			seq_printf(s, "band%d: repoll_frames=%lld\n", i,
+-				   atomic64_read(&q->repoll_frames));
++			seq_printf(s, "band%d: repoll_frames=%lld rx_groups=%lld\n", i,
++				   atomic64_read(&q->repoll_frames),
++				   atomic64_read(&q->rx_groups));
+ 		seq_printf(s, "band%d: channel=%u irq=%d interrupts=%lld descriptors=%lld packets=%lld\n",
+ 			   i, q->band, q->irq, atomic64_read(&q->interrupts),
+ 			   atomic64_read(&q->descriptors), atomic64_read(&q->packets));

@@ -1,0 +1,58 @@
+Subject: [PATCH CANDIDATE] mt7915: enforce DMA handshakes
+
+Remaining portion of PonWRT candidate 172 after formal patches 174 and 175.
+The worker retirement and retry handling now live in the formal series.
+Keep DMA and MCU handshake changes isolated pending WED fault injection.
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1383,7 +1390,7 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 	}
+ 
+ 	ret = mt7915_dma_reset(dev, true);
+-	if (ret && mt7915_npu_is_98k(dev)) {
++	if (ret) {
+ 		mt7915_dma_recovery_fail(dev, ret);
+ 		return ret;
+ 	}
+@@ -1640,7 +1662,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 
+ 	if (mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
+ 		ret = mt7915_dma_reset(dev, false);
+-		if (ret && mt7915_npu_is_98k(dev))
++		if (ret)
+ 			goto dma_failed;
+ 
+ 		if (!mt7915_npu_is_98k(dev)) {
+@@ -1649,26 +1671,24 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 		}
+ 
+ 		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+-		if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE) &&
+-		    mt7915_npu_is_98k(dev)) {
++		if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE)) {
+ 			ret = -ETIMEDOUT;
+ 			goto dma_failed;
+ 		}
+-	} else if (mt7915_npu_is_98k(dev)) {
++	} else {
+ 		ret = -ETIMEDOUT;
+ 		goto dma_failed;
+ 	}
+ 
+ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+-	if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE) &&
+-	    mt7915_npu_is_98k(dev)) {
++	if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE)) {
+ 		ret = -ETIMEDOUT;
+ 		goto dma_failed;
+ 	}
+ 
+ 	/* enable DMA Tx/Rx and interrupt */
+ 	ret = mt7915_dma_start(dev, false, false);
+-	if (ret && mt7915_npu_is_98k(dev))
++	if (ret)
+ 		goto dma_failed;
+ 
+ 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);

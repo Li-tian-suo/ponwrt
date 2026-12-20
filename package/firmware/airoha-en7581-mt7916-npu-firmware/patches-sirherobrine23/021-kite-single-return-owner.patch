@@ -1,0 +1,233 @@
+diff --git a/npu_internal.h b/npu_internal.h
+index dad9730..825fbc7 100644
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -282,6 +282,8 @@ void buf_mgr_init(void);
+ #if defined(WIFI_KITE) && !defined(HAS_BME)
+ s32 buf_mgr_alloc(void);
+ void buf_mgr_free(u32 buf_id);
++void buf_mgr_collect(void);
++void buf_mgr_host_return(u32 id);
+ #endif
+ int wifi_mail_dispatch(u32 base, u32 cnt);
+ void wifi_bridge_loop(void);
+diff --git a/npu_tdma.c b/npu_tdma.c
+index c3cb2ee..5e423a9 100644
+--- a/npu_tdma.c
++++ b/npu_tdma.c
+@@ -41,12 +41,16 @@ static u32 buf_mgr_alloc_cfg;
+ static u32 buf_mgr_alloc_idx;
+ static u32 buf_mgr_free_cfg;
+ static u32 buf_mgr_free_idx;
+-static u32 buf_mgr_id_base;
+-static u16 buf_mgr_alloc_widx;
+-static u16 buf_mgr_free_widx;
++static volatile u32 buf_mgr_id_base;
++static volatile u16 buf_mgr_alloc_widx;
++static volatile u16 buf_mgr_free_widx;
+ #if defined(WIFI_KITE) && !defined(HAS_BME)
+-/* One bit per outstanding software-pool ID. */
+-static u32 buf_mgr_inflight[(BUFID_POOL_ENTRIES + 31) / 32];
++/* Separate allocation and return cursors. Byte stores avoid a shared
++ * read/modify/write on neighbouring IDs. Only the owner may return an ID.
++ */
++enum { POOL_FREE, POOL_OWNED, POOL_PENDING };
++static volatile u8 buf_mgr_state[BUFID_POOL_ENTRIES];
++static u16 buf_mgr_scan;
+ #endif
+ 
+ /* TDMA descriptor ring state */
+@@ -916,9 +920,10 @@ void buf_mgr_init(void)
+ 	buf_mgr_free_idx = 0;
+ 
+ 	pool = (u16 *)sram_buf_alloc(138);
+-	buf_mgr_id_base = (u32)pool;
++	buf_mgr_id_base = 0;
+ #if defined(WIFI_KITE) && !defined(HAS_BME)
+-	npu_memset(buf_mgr_inflight, 0, sizeof(buf_mgr_inflight));
++	npu_memset((void *)buf_mgr_state, 0, sizeof(buf_mgr_state));
++	buf_mgr_scan = 0;
+ #endif
+ 	if (!pool)
+ 		return;
+@@ -928,6 +933,8 @@ void buf_mgr_init(void)
+ 
+ 	buf_mgr_alloc_widx = 0;
+ 	buf_mgr_free_widx = 0;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	buf_mgr_id_base = (u32)pool;
+ }
+ 
+ #if defined(WIFI_KITE) && !defined(HAS_BME)
+@@ -939,11 +946,22 @@ static void buf_mgr_restore_irq(u32 flags)
+ 		__asm__ __volatile__("csrsi mstatus, 8" ::: "memory");
+ }
+ 
++/* Under the return lock, publish the slot before the free cursor. */
++static void buf_mgr_publish(u32 id)
++{
++	u16 pos = buf_mgr_free_widx;
++
++	*(volatile u16 *)(buf_mgr_id_base + 2 * (u32)pos) = id;
++	buf_mgr_state[id] = POOL_FREE;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	buf_mgr_free_widx = pos + 1 == BUFID_POOL_ENTRIES ? 0 : pos + 1;
++}
++
+ s32 buf_mgr_alloc(void)
+ {
+-	u16 next;
++	u16 pos, next;
+ 	s32 id = -1;
+-	u32 flags, mask;
++	u32 flags;
+ 
+ 	if (!buf_mgr_id_base)
+ 		return -1;
+@@ -952,25 +970,22 @@ s32 buf_mgr_alloc(void)
+ 	if (hw_mutex_lock(&buf_mgr_alloc_cfg))
+ 		goto restore;
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+-	next = (buf_mgr_alloc_widx + 1 == BUFID_POOL_ENTRIES) ?
+-		0 : buf_mgr_alloc_widx + 1;
++	pos = buf_mgr_alloc_widx;
++	next = pos + 1 == BUFID_POOL_ENTRIES ? 0 : pos + 1;
+ 	if (next == buf_mgr_free_widx) {
+ 		if ((wifi_debug_flags & 4) && counter_base_tri)
+ 			(*(u32 *)(counter_base_tri + 0x20))++;
+ 		goto unlock;
+ 	}
+-	id = *(volatile s16 *)(buf_mgr_id_base + 2 * (u32)buf_mgr_alloc_widx);
+-	buf_mgr_alloc_widx = next;
+-	if (id < 0 || (u32)id >= BUFID_POOL_ENTRIES) {
+-		id = -1;
+-		goto unlock;
+-	}
+-	mask = 1u << ((u32)id & 31);
+-	if (buf_mgr_inflight[(u32)id >> 5] & mask) {
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	id = *(volatile s16 *)(buf_mgr_id_base + 2 * (u32)pos);
++	if ((u32)id >= BUFID_POOL_ENTRIES || buf_mgr_state[id] != POOL_FREE) {
+ 		id = -1;
+ 		goto unlock;
+ 	}
+-	buf_mgr_inflight[(u32)id >> 5] |= mask;
++	buf_mgr_state[id] = POOL_OWNED;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	buf_mgr_alloc_widx = next;
+ 	if ((wifi_debug_flags & 4) && counter_base_tri)
+ 		(*(u32 *)(counter_base_tri + 0x1C))++;
+ unlock:
+@@ -981,35 +996,55 @@ restore:
+ 	return id;
+ }
+ 
+-/* several harts free: read the write index only under the mutex */
+-void buf_mgr_free(u32 buf_id)
++/* The releasing hart is the sole owner of this ID. Only the host
++ * drain hart consumes pending returns. A byte cannot be recycled
++ * until it has been published and allocated again.
++ */
++void buf_mgr_free(u32 id)
+ {
+-	u16 widx;
+-	u32 flags, mask;
++	if (!buf_mgr_id_base || id >= BUFID_POOL_ENTRIES ||
++	    buf_mgr_state[id] != POOL_OWNED)
++		return;
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	buf_mgr_state[id] = POOL_PENDING;
++}
+ 
+-	if (!buf_mgr_id_base || buf_id >= BUFID_POOL_ENTRIES)
++/* Called exclusively by the non-interrupt host drain loop. */
++void buf_mgr_host_return(u32 id)
++{
++	if (id >= BUFID_POOL_ENTRIES || buf_mgr_state[id] != POOL_OWNED)
+ 		return;
+-	__asm__ __volatile__("csrrc %0, mstatus, %1"
+-			     : "=r"(flags) : "r"(8u) : "memory");
+-	/* Allocation and return share one lock and one ownership bitmap. */
+-	if (hw_mutex_lock(&buf_mgr_alloc_cfg))
+-		goto restore;
++	if (buf_mgr_free_widx == buf_mgr_alloc_widx) {
++		buf_mgr_free(id);
++		return;
++	}
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+-	widx = buf_mgr_free_widx;
+-	mask = 1u << (buf_id & 31);
+-	if (!(buf_mgr_inflight[buf_id >> 5] & mask) ||
+-	    widx == buf_mgr_alloc_widx)
+-		goto unlock;
+-	*(volatile u16 *)(buf_mgr_id_base + 2 * (u32)widx) = (u16)buf_id;
+-	buf_mgr_inflight[buf_id >> 5] &= ~mask;
++	buf_mgr_publish(id);
+ 	if ((wifi_debug_flags & 4) && counter_base_tri)
+ 		(*(u32 *)(counter_base_tri + 0x18))++;
+-	buf_mgr_free_widx = (widx + 1 == BUFID_POOL_ENTRIES) ? 0 : widx + 1;
+-unlock:
+-	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+-	hw_mutex_unlock(&buf_mgr_alloc_cfg);
+-restore:
+-	/* Failed acquisition retains ownership; never guess at the ring. */
+-	buf_mgr_restore_irq(flags);
++}
++
++/* Core 3 is the sole writer of the return cursor. Bound each pass so
++ * the other band, heartbeat and mailbox remain live even on overload.
++ */
++void buf_mgr_collect(void)
++{
++	u32 i;
++
++	if (!buf_mgr_id_base)
++		return;
++	for (i = 0; i < 8; i++) {
++		u16 id = buf_mgr_scan;
++
++		buf_mgr_scan = id + 1 == BUFID_POOL_ENTRIES ? 0 : id + 1;
++		if (buf_mgr_state[id] != POOL_PENDING)
++			continue;
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		if (buf_mgr_free_widx == buf_mgr_alloc_widx)
++			return;
++		buf_mgr_publish(id);
++		if ((wifi_debug_flags & 4) && counter_base_tri)
++			(*(u32 *)(counter_base_tri + 0x18))++;
++	}
+ }
+ #endif
+diff --git a/npu_wifi.c b/npu_wifi.c
+index 96047d9..a513958 100644
+--- a/npu_wifi.c
++++ b/npu_wifi.c
+@@ -100,6 +100,9 @@ static void kite_node_drain_loop(void)
+ 	npu_dbg_loop(NDBG_TAG('K', 'N', 'O', 'D'));
+ 	do {
+ 		npu_dbg_poll();
++#if !defined(HAS_BME)
++		buf_mgr_collect();
++#endif
+ 		if (rxd_5g_init_done != 0) {
+ 			if (hostadpt_tx_ring_ready == 1)
+ 				rxnode_drain(1);
+diff --git a/npu_wifi_fwd.c b/npu_wifi_fwd.c
+index fe4097f..4183fa9 100644
+--- a/npu_wifi_fwd.c
++++ b/npu_wifi_fwd.c
+@@ -273,8 +273,13 @@ void pinode_drain(u32 band)
+ 				       (*(u8 *)((u32)entry + 10) >> 1) & 1,
+ 				       *(u8 *)((u32)entry + 12));
+ 		wifi_cnt_inc(band == 1, ret ? 108 : 48);
+-		if (ret != HOST_RING_DMA_UNCERTAIN)
++		if (ret != HOST_RING_DMA_UNCERTAIN) {
++#if defined(AN7581) && defined(MT7916) && !defined(HAS_BME)
++			buf_mgr_host_return((u32)buf_id);
++#else
+ 			buf_id_free(0, band, (u32)buf_id);
++#endif
++		}
+ 	}
+ 
+ 	entry[0] = (u32)-1;

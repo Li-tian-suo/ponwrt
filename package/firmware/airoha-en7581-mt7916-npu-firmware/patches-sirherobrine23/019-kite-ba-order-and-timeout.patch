@@ -1,0 +1,151 @@
+diff --git a/npu_wifi.h b/npu_wifi.h
+index 4590487..c7a9e6e 100644
+--- a/npu_wifi.h
++++ b/npu_wifi.h
+@@ -235,6 +235,7 @@ int pkt_enqueue_bridge(u32 buf_id, u32 pkt_len, u32 hdr,
+ int ba_transaction_begin(u32 *flags);
+ void ba_transaction_end(u32 flags);
+ u32 *ba_entry_lookup(u32 band, u32 wcid, u32 tid);
++void ba_pending_add_locked(u32 band);
+ void ba_flush_entry_locked(u32 *entry);
+ void ba_indicate_le_seq_locked(u32 *entry, u32 seq);
+ u32 ba_seq_scan_locked(u32 *entry, u32 seq);
+diff --git a/npu_wifi_ba.c b/npu_wifi_ba.c
+index 47e5852..c8975e3 100644
+--- a/npu_wifi_ba.c
++++ b/npu_wifi_ba.c
+@@ -241,6 +241,16 @@ u32 *ba_entry_lookup(u32 band, u32 wcid, u32 tid)
+ 	return (u32 *)(base + (wcid - 1) * 224 + tid * 28);
+ }
+ 
++/* Count nonempty TIDs, not packets. All transitions and the idle
++ * test run under the same BA transaction as the list mutation.
++ */
++static u32 ba_pending[2];
++
++NPU_HOT void ba_pending_add_locked(u32 band)
++{
++	ba_pending[band]++;
++}
++
+ /* take the head MPDU off the entry */
+ static NPU_HOT u32 *ba_pop_mpdu(u32 *entry)
+ {
+@@ -253,7 +263,10 @@ static NPU_HOT u32 *ba_pop_mpdu(u32 *entry)
+ 		entry[3] = 0;
+ 	entry[0] = mpdu[0];
+ 	if (mpdu[0] == 0) {
+-		mpdu[0] = 0;
++		u8 band = *(u8 *)((u32)entry + 25);
++
++		if (band < 2 && ba_pending[band])
++			ba_pending[band]--;
+ 		entry[1] = 0;
+ 	}
+ 	return mpdu;
+@@ -390,12 +403,22 @@ static NPU_HOT void ba_timeout_entry(u32 *entry, u32 now)
+ /* Inspect entries only while owning the BA transaction. */
+ static void ba_scan_band(u32 band, int flush)
+ {
+-	u32 wcid, tid, flags, now = KITE_TICK;
++	u32 wcid, tid, flags;
+ 	u32 max = wifi_dbdc_mode ? 300 : 150;
+ 	u32 *e;
+ 
+ 	if (band > 1)
+ 		return;
++	/* Never skip an explicit flush. A new arrival after the idle
++	 * check has a full timeout interval before it can expire.
++	 */
++	if (!flush && !ba_transaction_begin(&flags)) {
++		u32 pending = ba_pending[band];
++
++		ba_transaction_end(flags);
++		if (!pending)
++			return;
++	}
+ 	for (wcid = 1; wcid <= max; wcid++) {
+ 		for (tid = 0; tid < 8; tid++) {
+ 			if (ba_transaction_begin(&flags))
+@@ -408,7 +431,10 @@ static void ba_scan_band(u32 band, int flush)
+ 					ba_flush_entry_locked(e);
+ 					wifi_cnt_inc(band, 200);
+ 				} else {
+-					ba_timeout_entry(e, now);
++					/* Read after locking. A scan-wide timestamp can
++					 * predate insertion and underflow the age.
++					 */
++					ba_timeout_entry(e, KITE_TICK);
+ 				}
+ 			}
+ 			ba_transaction_end(flags);
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+index 02143fd..60f35e7 100644
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -273,50 +273,13 @@ static s32 kite_classify(s32 buf_id, u32 len, u32 band)
+ 		if (((last + 1) & 0xFFF) == sn)
+ 			goto in_order;
+ 
+-		if (last == sn) {
+-			/* duplicate */
+-			wifi_cnt_inc(band, 56);
+-			if (kite_fast_flag() & 1)
+-				pkt_enqueue_bridge(pn.buf_id, pn.len, pn.hdr,
+-						   band, pn.bss);
+-			else
+-				buf_id_free(0, band, pn.buf_id);
+-			if (pn.amsdu <= 1)
+-				entry[3] = 0;
+-			*(u8 *)(e + 23) = 1;
+-			*(u8 *)(e + 22) = pn.amsdu;
+-			*(u16 *)(e + 20) = sn;
+-			ba_transaction_end(flags);
+-			return -1;
+-		}
+-
+-		if ((sn - last) & 0x800) {
+-			/* behind the window */
+-			if (pn.amsdu <= 1)
+-				entry[3] = 0;
+-			*(u8 *)(e + 22) = pn.amsdu;
+-			*(u8 *)(e + 23) = 2;
+-			*(u16 *)(e + 20) = sn;
+-			if ((s32)win < (s32)(last - sn) ||
+-			    ((((s32)((win >> 1) + sn + 1) % 4095) - (s32)last) &
+-			     0x800) ||
+-			    ((s32)win < (s32)(sn - last) &&
+-			     (s32)(sn + win) < 4096)) {
+-				/* too far back: the peer restarted */
+-				pkt_enqueue_bridge(pn.buf_id, pn.len, pn.hdr,
+-						   band, pn.bss);
+-				*(u16 *)(e + 18) = sn;
+-				ba_transaction_end(flags);
+-				return -1;
+-			}
+-			if (kite_fast_flag() & 1) {
+-				pkt_enqueue_bridge(pn.buf_id, pn.len, pn.hdr,
+-						   band, pn.bss);
+-				ba_transaction_end(flags);
+-				return -1;
+-			}
++		/* last is the last delivered 12-bit sequence. A retry across
++		 * wrap must not rewind it or bypass BA via the fast path.
++		 * Incomplete A-MSDUs have not advanced last yet.
++		 */
++		if (sn == last || ((sn - last) & 0x800)) {
++			wifi_cnt_inc(band, sn == last ? 56 : 60);
+ 			buf_id_free(0, band, pn.buf_id);
+-			wifi_cnt_inc(band, 60);
+ 			ba_transaction_end(flags);
+ 			return -1;
+ 		}
+@@ -395,6 +358,8 @@ static s32 kite_classify(s32 buf_id, u32 len, u32 band)
+ 			wifi_cnt_inc(*(u8 *)(e + 25), 208);
+ 		} else {
+ 			*(u32 *)node = cur;
++			if (!entry[0])
++				ba_pending_add_locked(band);
+ 			*prev = node;
+ 			*(u16 *)(e + 8) += 1;
+ 			entry[3] = (pn.amsdu <= 1) ? 0 : node;

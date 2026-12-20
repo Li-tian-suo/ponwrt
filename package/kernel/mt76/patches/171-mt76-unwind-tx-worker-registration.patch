@@ -1,0 +1,52 @@
+Subject: [PATCH] mt76: prepare TX worker before publishing hardware
+
+Promoted from PonWRT ser-review 171. Unwind LED registration on
+both PHY registration failures. Revert this patch to restore old order.
+
+diff --git a/mac80211.c b/mac80211.c
+index facae26..859625e 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -589,8 +589,11 @@ int mt76_register_phy(struct mt76_phy *phy, bool vht,
+ 
+ 	if ((void *)phy == phy->hw->priv) {
+ 		ret = ieee80211_register_hw(phy->hw);
+-		if (ret)
++		if (ret) {
++			if (IS_ENABLED(CONFIG_MT76_LEDS))
++				mt76_led_cleanup(phy);
+ 			return ret;
++		}
+ 	}
+ 
+ 	set_bit(MT76_STATE_REGISTERED, &phy->state);
+@@ -793,15 +796,25 @@ int mt76_register_device(struct mt76_dev *dev, bool vht,
+ 			return ret;
+ 	}
+ 
+-	ret = ieee80211_register_hw(hw);
++	/* Prepare TX before mac80211 can expose the device to userspace. */
++	ret = mt76_worker_setup(hw, &dev->tx_worker, NULL, "tx");
+ 	if (ret)
+-		return ret;
++		goto err_led;
+ 
+-	WARN_ON(mt76_worker_setup(hw, &dev->tx_worker, NULL, "tx"));
+-	set_bit(MT76_STATE_REGISTERED, &phy->state);
+ 	sched_set_fifo_low(dev->tx_worker.task);
++	ret = ieee80211_register_hw(hw);
++	if (ret) {
++		mt76_worker_teardown(&dev->tx_worker);
++		goto err_led;
++	}
+ 
++	set_bit(MT76_STATE_REGISTERED, &phy->state);
+ 	return 0;
++
++err_led:
++	if (IS_ENABLED(CONFIG_MT76_LEDS))
++		mt76_led_cleanup(phy);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(mt76_register_device);
+ 
