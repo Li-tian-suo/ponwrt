@@ -1,0 +1,139 @@
+Subject: [PATCH CANDIDATE] net: airoha: unlink TC flows before free and snapshot intra debug records
+
+After 181. Keep cookie unlink and FOE cleanup serialized under the
+existing TC mutex. Format per-flow diagnostics outside ppe_lock.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 72fd486..c35a94f 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1153,9 +1153,10 @@ static void airoha_ppe_purge_flows(struct airoha_eth *eth,
+ 	 */
+ 	list_for_each_entry_safe(e, tmp, &remove_list, gc_node) {
+ 		list_del_init(&e->gc_node);
++		if (WARN_ON_ONCE(rhashtable_remove_fast(&eth->flow_table, &e->node,
++							airoha_flow_table_params)))
++			continue;
+ 		airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
+-		rhashtable_remove_fast(&eth->flow_table, &e->node,
+-				       airoha_flow_table_params);
+ 		kfree(e);
+ 		cond_resched();
+ 	}
+@@ -2237,10 +2238,24 @@ static void airoha_intra_gc(struct work_struct *work)
+ static int airoha_intra_show(struct seq_file *seq, void *unused)
+ {
+ 	struct airoha_ppe *ppe = seq->private;
+-	struct airoha_intra_flow *flow;
+-	unsigned int bucket;
++	struct airoha_intra_flow *flow, *snapshot;
++	unsigned int bucket, count = 0, capacity, i;
+ 
++	/* Size outside the data path. Retry if more flows arrived while
++	 * allocating. The admission limit bounds both memory and retries.
++	 */
++	capacity = 0;
++	snapshot = NULL;
+ 	spin_lock_bh(&ppe_lock);
++	while (capacity < ppe->intra_count) {
++		capacity = max(ppe->intra_count, min_t(unsigned int, 2 * capacity, AIROHA_INTRA_LIMIT));
++		spin_unlock_bh(&ppe_lock);
++		kvfree(snapshot);
++		snapshot = kvmalloc_array(capacity, sizeof(*snapshot), GFP_KERNEL);
++		if (!snapshot)
++			return -ENOMEM;
++		spin_lock_bh(&ppe_lock);
++	}
+ 	seq_printf(seq, "observed=%llu installed=%llu nf_evicted=%llu fin_removed=%llu\n",
+ 		   ppe->intra_observed, ppe->intra_installed,
+ 		   ppe->intra_nf_evicted, ppe->intra_fin_removed);
+@@ -2256,33 +2271,44 @@ static int airoha_intra_show(struct seq_file *seq, void *unused)
+ 		   ppe->intra_udp_rejected_quota, ppe->intra_udp_expired);
+ 	for (bucket = 0; bucket < ARRAY_SIZE(ppe->intra_flows); bucket++) {
+ 		hlist_for_each_entry(flow, &ppe->intra_flows[bucket], node) {
+-			__be32 source = htonl(flow->key.addr[0]);
+-			__be32 dest = htonl(flow->key.addr[1]);
+-
+-			seq_printf(seq, "proto=%s v%u ",
+-				   flow->key.protocol == IPPROTO_UDP ? "udp" : "tcp",
+-				   flow->key.family == AF_INET6 ? 6 : 4);
+-			if (flow->key.family == AF_INET6)
+-				seq_printf(seq, "[%pI6c]:%u [%pI6c]:%u smac_id=%u/%u ",
+-					   &flow->key.addr6[0], flow->key.port[0],
+-					   &flow->key.addr6[1], flow->key.port[1],
+-					   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
+-							 flow->template[0].ipv6.l2.src_mac_hi),
+-					   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
+-							 flow->template[1].ipv6.l2.src_mac_hi));
+-			else
+-				seq_printf(seq, "%pI4:%u %pI4:%u ",
+-					   &source, flow->key.port[0],
+-					   &dest, flow->key.port[1]);
+-			seq_printf(seq, "state=%u slots=%04x/%04x gen=%llu/%llu wcid=%u/%u bss=%u wed=%u ib1=%08x/%08x\n",
+-				   flow->tcp.state, flow->slot[0], flow->slot[1],
+-				   flow->slot_gen[0], flow->slot_gen[1],
+-				   flow->meta.wcid[0], flow->meta.wcid[1],
+-				   flow->meta.bss_idx, flow->meta.wed_id,
+-				   flow->ib1[0], flow->ib1[1]);
++			if (WARN_ON_ONCE(count == capacity))
++				goto copied;
++			snapshot[count++] = *flow;
+ 		}
+ 	}
++copied:
+ 	spin_unlock_bh(&ppe_lock);
++
++	for (i = 0; i < count && !seq_has_overflowed(seq); i++) {
++		__be32 source, dest;
++
++		flow = &snapshot[i];
++		source = htonl(flow->key.addr[0]);
++		dest = htonl(flow->key.addr[1]);
++
++		seq_printf(seq, "proto=%s v%u ",
++			   flow->key.protocol == IPPROTO_UDP ? "udp" : "tcp",
++			   flow->key.family == AF_INET6 ? 6 : 4);
++		if (flow->key.family == AF_INET6)
++			seq_printf(seq, "[%pI6c]:%u [%pI6c]:%u smac_id=%u/%u ",
++				   &flow->key.addr6[0], flow->key.port[0],
++				   &flow->key.addr6[1], flow->key.port[1],
++				   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
++						 flow->template[0].ipv6.l2.src_mac_hi),
++				   (u32)FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
++						 flow->template[1].ipv6.l2.src_mac_hi));
++		else
++			seq_printf(seq, "%pI4:%u %pI4:%u ",
++				   &source, flow->key.port[0],
++				   &dest, flow->key.port[1]);
++		seq_printf(seq, "state=%u slots=%04x/%04x gen=%llu/%llu wcid=%u/%u bss=%u wed=%u ib1=%08x/%08x\n",
++			   flow->tcp.state, flow->slot[0], flow->slot[1],
++			   flow->slot_gen[0], flow->slot_gen[1],
++			   flow->meta.wcid[0], flow->meta.wcid[1],
++			   flow->meta.bss_idx, flow->meta.wed_id,
++			   flow->ib1[0], flow->ib1[1]);
++	}
++	kvfree(snapshot);
+ 	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(airoha_intra);
+@@ -2514,15 +2540,18 @@ static int airoha_ppe_flow_offload_destroy(struct airoha_eth *eth,
+ 					   struct flow_cls_offload *f)
+ {
+ 	struct airoha_flow_table_entry *e;
++	int err;
+ 
+ 	e = rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+ 			      airoha_flow_table_params);
+ 	if (!e)
+ 		return -ENOENT;
+ 
++	err = rhashtable_remove_fast(&eth->flow_table, &e->node,
++				     airoha_flow_table_params);
++	if (err)
++		return err;
+ 	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
+-	rhashtable_remove_fast(&eth->flow_table, &e->node,
+-			       airoha_flow_table_params);
+ 	kfree(e);
+ 
+ 	return 0;

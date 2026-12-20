@@ -1,0 +1,126 @@
+Subject: [PATCH CANDIDATE] net: airoha: serialize L2 replacement and RX throttling
+
+Local follow-up to 184. Reserve the TC cookie before publishing the FOE.
+Drain replaced bridge subflows under ppe_lock and skip learning on exit.
+Revert this patch first to restore the 184 paths.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index c35a94f..53c8be7 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1164,7 +1164,9 @@ static void airoha_ppe_purge_flows(struct airoha_eth *eth,
+ 
+ void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
+ {
+-	airoha_ppe_purge_flows(dev->eth, dev);
++	lockdep_assert_held(&flow_offload_mutex);
++	if (dev->eth->ppe && !READ_ONCE(dev->eth->ppe->intra_stopping))
++		airoha_ppe_purge_flows(dev->eth, dev);
+ }
+ 
+ static int
+@@ -1247,8 +1249,16 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 	bool commit_done = false;
+ 	struct hlist_node *n;
+ 	u32 index, state;
++	u16 now;
+ 
+ 	spin_lock_bh(&ppe_lock);
++	if (ppe->intra_stopping || !READ_ONCE(ppe->hw_initialized))
++		goto unlock;
++	/* Concurrent RX queues can both pass the lockless throttle. */
++	now = (u16)jiffies;
++	if ((u16)(now - ppe->foe_check_time[hash]) < HZ / 10)
++		goto unlock;
++	WRITE_ONCE(ppe->foe_check_time[hash], now);
+ 
+ 	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
+ 	if (!hwe)
+@@ -1322,20 +1332,33 @@ static int
+ airoha_ppe_foe_l2_flow_commit_entry(struct airoha_ppe *ppe,
+ 				    struct airoha_flow_table_entry *e)
+ {
+-	struct airoha_flow_table_entry *prev;
++	struct airoha_flow_table_entry *prev, *flow;
++	struct hlist_node *next;
++	int err = 0;
+ 
++	lockdep_assert_held(&flow_offload_mutex);
+ 	e->type = FLOW_TYPE_L2;
++	/* Serialize key replacement with RX lookup and subflow creation. */
++	spin_lock_bh(&ppe_lock);
+ 	prev = rhashtable_lookup_get_insert_fast(&ppe->l2_flows, &e->l2_node,
+ 						 airoha_l2_flow_table_params);
+-	if (!prev)
+-		return 0;
+-
+-	if (IS_ERR(prev))
+-		return PTR_ERR(prev);
++	if (IS_ERR_OR_NULL(prev)) {
++		err = PTR_ERR_OR_ZERO(prev);
++		goto out;
++	}
+ 
+-	return rhashtable_replace_fast(&ppe->l2_flows, &prev->l2_node,
+-				       &e->l2_node,
+-				       airoha_l2_flow_table_params);
++	err = rhashtable_replace_fast(&ppe->l2_flows, &prev->l2_node,
++				      &e->l2_node, airoha_l2_flow_table_params);
++	if (!err) {
++		/* The old cookie survives until TC destroy, but its forwarding
++		 * actions must no longer be used by learned subflows.
++		 */
++		hlist_for_each_entry_safe(flow, next, &prev->l2_flows, l2_subflow_node)
++			airoha_ppe_foe_remove_flow(ppe, flow);
++	}
++out:
++	spin_unlock_bh(&ppe_lock);
++	return err;
+ }
+ 
+ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
+@@ -2517,19 +2540,22 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 	e->egress_dev = egress_dev;
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
+ 
+-	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
++	/* TC readers hold flow_offload_mutex. Reserve the cookie before
++	 * changing the RX-visible index or invalidating an existing FOE.
++	 */
++	lockdep_assert_held(&flow_offload_mutex);
++	err = rhashtable_lookup_insert_fast(&eth->flow_table, &e->node,
++					    airoha_flow_table_params);
+ 	if (err)
+ 		goto free_entry;
+ 
+-	err = rhashtable_insert_fast(&eth->flow_table, &e->node,
+-				     airoha_flow_table_params);
+-	if (err < 0)
+-		goto remove_foe_entry;
+-
+-	return 0;
++	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
++	if (!err)
++		return 0;
+ 
+-remove_foe_entry:
+-	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
++	if (WARN_ON_ONCE(rhashtable_remove_fast(&eth->flow_table, &e->node,
++						airoha_flow_table_params)))
++		return err;
+ free_entry:
+ 	kfree(e);
+ 
+@@ -3155,11 +3181,10 @@ static void airoha_ppe_check_skb_internal(struct airoha_ppe_dev *dev,
+ 		return;
+ 
+ 	now = (u16)jiffies;
+-	diff = now - ppe->foe_check_time[hash];
++	diff = now - READ_ONCE(ppe->foe_check_time[hash]);
+ 	if (diff < HZ / 10)
+ 		return;
+ 
+-	ppe->foe_check_time[hash] = now;
+ 	airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan, fin_relearn);
+ }
+ 

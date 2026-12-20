@@ -63,6 +63,50 @@ static inline int npu_task_push(const struct npu_task_io *io,
     return NPU_TASK_OK;
 }
 
+/* Offline dispatch model for independent tasks only. One producer owns
+ * next and all three queues (indices 0..2 map to cores 4..6). The caller
+ * supplies an explicit core mask and a common generation. No core discovery
+ * or activation. Preserve cursor and output on backpressure or corruption.
+ */
+static inline int npu_task_dispatch(const struct npu_task_io queues[3],
+                                    unsigned int mask, unsigned int *next,
+                                    const struct npu_task *task,
+                                    unsigned int *core)
+{
+    unsigned int i, best = 3;
+    uint32_t min_depth = NPU_TASK_CAPACITY;
+    int ret;
+
+    if (!queues || !next || *next >= 3 || !core || core == next ||
+        !mask || (mask & ~0x70u) || !task || !task->length ||
+        task->length > NPU_TASK_BYTES)
+        return NPU_TASK_INVALID;
+
+    for (i = 0; i < 3; i++) {
+        unsigned int index = (*next + i) % 3;
+        const struct npu_task_io *io = &queues[index];
+        uint32_t depth;
+
+        if (!(mask & (1u << (4 + index)))) continue;
+        if (!io->read || !io->write || !io->barrier)
+            return NPU_TASK_INVALID;
+        depth = io->read(io->ctx, 0);
+        depth -= io->read(io->ctx, 1);
+        if (depth > NPU_TASK_CAPACITY) return NPU_TASK_CORRUPT;
+        if (depth < min_depth) {
+            best = index;
+            min_depth = depth;
+        }
+    }
+    if (best == 3) return NPU_TASK_AGAIN;
+    ret = npu_task_push(&queues[best], task);
+    if (ret == NPU_TASK_OK) {
+        *next = (best + 1) % 3;
+        *core = best + 4;
+    }
+    return ret;
+}
+
 static inline int npu_task_pop(const struct npu_task_io *io,
                               uint32_t generation, struct npu_task *t)
 {

@@ -1,0 +1,203 @@
+Subject: [PATCH CANDIDATE] mt7915: keep TX stopped after failed SER and preserve PHY intent
+
+After 169. Consume restart under the producer lock, let full reset own
+firmware retries and never acknowledge a failed DMA or MCU handshake.
+Requires fault injection on both WED and non-WED devices before promotion.
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 7e25b7b..c8ff806 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1331,12 +1331,12 @@ static void mt7915_dma_recovery_fail(struct mt7915_dev *dev, int err)
+ }
+ 
+ static int
+-mt7915_mac_restart(struct mt7915_dev *dev)
++mt7915_mac_restart(struct mt7915_dev *dev, bool run_main, bool run_ext,
++		   bool last_attempt)
+ {
+ 	struct mt7915_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt76_dev *mdev = &dev->mt76;
+-	bool run_main, run_ext;
+ 	int i, ret;
+ 
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+@@ -1383,7 +1383,7 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 	}
+ 
+ 	ret = mt7915_dma_reset(dev, true);
+-	if (ret && mt7915_npu_is_98k(dev)) {
++	if (ret) {
+ 		mt7915_dma_recovery_fail(dev, ret);
+ 		return ret;
+ 	}
+@@ -1444,9 +1444,12 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 	mt7915_init_txpower(phy2);
+ 	ret = mt7915_txbf_init(dev);
+ 
+-	run_main = test_and_clear_bit(MT76_STATE_RUNNING, &dev->mphy.state);
+-	run_ext = ext_phy &&
+-		  test_and_clear_bit(MT76_STATE_RUNNING, &ext_phy->state);
++	if (ret)
++		goto out;
++
++	clear_bit(MT76_STATE_RUNNING, &dev->mphy.state);
++	if (ext_phy)
++		clear_bit(MT76_STATE_RUNNING, &ext_phy->state);
+ 
+ 	if (run_main) {
+ 		ret = mt7915_run(dev->mphy.hw);
+@@ -1461,7 +1464,7 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 	}
+ 
+ out:
+-	if (ret && mt7915_npu_is_98k(dev)) {
++	if (ret && (last_attempt || mt7915_npu_is_98k(dev))) {
+ 		/* RX NAPI was re-enabled for the MCU handshake above. */
+ 		set_bit(MT76_RESET, &dev->mphy.state);
+ 		set_bit(MT76_MCU_RESET, &dev->mphy.state);
+@@ -1497,13 +1500,12 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+ 	struct mt7915_twt_flow *flow, *tmp;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt7915_phy *phy2;
+-	int i;
++	bool run_main, run_ext;
++	int attempts = 10;
+ 
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+ 
+-	dev->recovery.hw_full_reset = true;
+-
+ 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
+ 	wake_up(&dev->mt76.mcu.wait);
+ 	ieee80211_stop_queues(mt76_hw(dev));
+@@ -1517,19 +1519,22 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+ 	mt76_abort_scan(&dev->mt76);
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+-	for (i = 0; i < 10; i++) {
+-		if (!mt7915_mac_restart(dev))
++	/* A failed run can clear either PHY's running bit. Keep the
++	 * requested configuration across all firmware retries.
++	 */
++	run_main = test_bit(MT76_STATE_RUNNING, &dev->mphy.state);
++	run_ext = ext_phy && test_bit(MT76_STATE_RUNNING, &ext_phy->state);
++	while (attempts) {
++		attempts--;
++		if (!mt7915_mac_restart(dev, run_main, run_ext, !attempts))
+ 			break;
+-		if (READ_ONCE(dev->dma_recovery_failed)) {
+-			dev->recovery.hw_full_reset = false;
++		if (READ_ONCE(dev->dma_recovery_failed) || !attempts) {
++			WRITE_ONCE(dev->recovery.hw_full_reset, false);
+ 			mutex_unlock(&dev->mt76.mutex);
+ 			return;
+ 		}
+ 	}
+ 
+-	if (i == 10)
+-		dev_err(dev->mt76.dev, "chip full reset failed\n");
+-
+ 	dev->phy.omac_mask = 0;
+ 	if (phy2)
+ 		phy2->omac_mask = 0;
+@@ -1552,7 +1557,8 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+ 	dev->twt.n_agrt = 0;
+ 
+ 	mt7915_global_wcid_init(dev);
+-	dev->recovery.hw_full_reset = false;
++	WRITE_ONCE(dev->recovery.state, MT_MCU_CMD_NORMAL_STATE);
++	WRITE_ONCE(dev->recovery.hw_full_reset, false);
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+@@ -1571,6 +1577,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 	struct mt7915_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt7915_dev *dev;
++	bool restart;
+ 	int i, ret;
+ 
+ 	dev = container_of(work, struct mt7915_dev, reset_work);
+@@ -1580,7 +1587,17 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+ 
+ 	/* chip full reset */
+-	if (dev->recovery.restart) {
++	/* Consume only this request. A later MCU timeout can requeue
++	 * reset_work while mac80211 is restarting the interfaces.
++	 */
++	spin_lock_bh(&dev->mt76.lock);
++	restart = dev->recovery.restart;
++	if (restart) {
++		dev->recovery.restart = false;
++		WRITE_ONCE(dev->recovery.hw_full_reset, true);
++	}
++	spin_unlock_bh(&dev->mt76.lock);
++	if (restart) {
+ 		mt7915_intra_flush(dev);
+ 		/* disable WA/WM WDT */
+ 		mt76_clear(dev, MT_WFDMA0_MCU_HOST_INT_ENA,
+@@ -1602,8 +1619,6 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 		/* enable WA/WM WDT */
+ 		mt76_set(dev, MT_WFDMA0_MCU_HOST_INT_ENA, MT_MCU_CMD_WDT_MASK);
+ 
+-		dev->recovery.state = MT_MCU_CMD_NORMAL_STATE;
+-		dev->recovery.restart = false;
+ 		return;
+ 	}
+ 
+@@ -1640,7 +1655,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 
+ 	if (mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
+ 		ret = mt7915_dma_reset(dev, false);
+-		if (ret && mt7915_npu_is_98k(dev))
++		if (ret)
+ 			goto dma_failed;
+ 
+ 		if (!mt7915_npu_is_98k(dev)) {
+@@ -1649,26 +1664,24 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 		}
+ 
+ 		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+-		if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE) &&
+-		    mt7915_npu_is_98k(dev)) {
++		if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE)) {
+ 			ret = -ETIMEDOUT;
+ 			goto dma_failed;
+ 		}
+-	} else if (mt7915_npu_is_98k(dev)) {
++	} else {
+ 		ret = -ETIMEDOUT;
+ 		goto dma_failed;
+ 	}
+ 
+ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+-	if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE) &&
+-	    mt7915_npu_is_98k(dev)) {
++	if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE)) {
+ 		ret = -ETIMEDOUT;
+ 		goto dma_failed;
+ 	}
+ 
+ 	/* enable DMA Tx/Rx and interrupt */
+ 	ret = mt7915_dma_start(dev, false, false);
+-	if (ret && mt7915_npu_is_98k(dev))
++	if (ret)
+ 		goto dma_failed;
+ 
+ 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+diff --git a/mt7915/mcu.c b/mt7915/mcu.c
+index 4b37f76..62c1b7e 100644
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -172,6 +172,7 @@ mt7915_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 
+ 		spin_lock_bh(&dev->mt76.lock);
+ 		if (dev->recovery.hw_init_done &&
++		    !READ_ONCE(dev->recovery.hw_full_reset) &&
+ 		    !READ_ONCE(dev->dma_recovery_failed) &&
+ 		    !test_and_set_bit(MT76_MCU_RESET, &dev->mphy.state)) {
+ 			dev->recovery.restart = true;

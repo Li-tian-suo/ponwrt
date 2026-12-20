@@ -1,0 +1,171 @@
+Subject: [PATCH CANDIDATE] mt7915: propagate WED ring errors and reject empty host RX rings
+
+After 168. Preserve partial refills. Check WED setup on both PHY TX paths and RX reset before restarting 98K DMA. At probe only check after the NAPI unwind path is ready. No change to the common void RX queue ops interface.
+
+diff --git a/dma.c b/dma.c
+index 2218961..3888177 100644
+--- a/dma.c
++++ b/dma.c
+@@ -943,13 +943,14 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+ 	spin_unlock_bh(&q->lock);
+ }
+ 
+-static void
+-mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
++static int
++__mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid, bool checked)
+ {
+ 	struct mt76_queue *q = &dev->q_rx[qid];
++	int ret;
+ 
+ 	if (!q->ndesc)
+-		return;
++		return 0;
+ 
+ 	if (!mt76_queue_is_wed_rro_ind(q) &&
+ 	    !mt76_queue_is_wed_rro_rxdmad_c(q) && !mt76_queue_is_npu(q)) {
+@@ -962,27 +963,46 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
+ 	mt76_dma_rx_cleanup(dev, q);
+ 
+ 	/* reset WED rx queues */
+-	mt76_wed_dma_setup(dev, q, true);
++	ret = mt76_wed_dma_setup(dev, q, true);
++	if (checked && ret)
++		return ret;
+ 
+ 	if (mt76_queue_is_wed_tx_free(q))
+-		return;
++		return checked && !q->queued ? -ENOMEM : 0;
+ 
+ 	if (mtk_wed_device_active(&dev->mmio.wed) &&
+ 	    mt76_queue_is_wed_rro(q))
+-		return;
++		return 0;
+ 
+ 	if (mt76_npu_device_active(dev) &&
+ 	    mt76_queue_is_wed_rro(q))
+-		return;
++		return 0;
+ 
+ 	if (mt76_queue_is_npu_txfree(q))
+-		return;
++		return 0;
+ 
+ 	mt76_dma_sync_idx(dev, q);
+ 	if (mt76_queue_is_npu(q))
+ 		mt76_npu_fill_rx_queue(dev, q);
+-	else
++	else {
+ 		mt76_dma_rx_fill(dev, q, false);
++		if (checked && !q->queued)
++			return -ENOMEM;
++	}
++
++	return 0;
++}
++
++int mt76_dma_rx_reset_checked(struct mt76_dev *dev, enum mt76_rxq_id qid)
++{
++	return __mt76_dma_rx_reset(dev, qid, true);
++}
++EXPORT_SYMBOL_GPL(mt76_dma_rx_reset_checked);
++
++static void
++mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
++{
++	__mt76_dma_rx_reset(dev, qid, false);
+ }
+ 
+ static void
+diff --git a/dma.h b/dma.h
+index c795c24..9bfafc8 100644
+--- a/dma.h
++++ b/dma.h
+@@ -177,14 +177,19 @@ int mt76_dma_rx_fill(struct mt76_dev *dev, struct mt76_queue *q,
+ void mt76_dma_queue_reset(struct mt76_dev *dev, struct mt76_queue *q,
+ 			  bool reset_idx);
+ 
+-static inline void
++int mt76_dma_rx_reset_checked(struct mt76_dev *dev, enum mt76_rxq_id qid);
++
++static inline int
+ mt76_dma_reset_tx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+ {
+-	bool reset_idx = q && !mt76_queue_is_npu_tx(q);
++	if (!q || !q->ndesc)
++		return 0;
+ 
+-	dev->queue_ops->reset_q(dev, q, reset_idx);
++	dev->queue_ops->reset_q(dev, q, !mt76_queue_is_npu_tx(q));
+ 	if (mtk_wed_device_active(&dev->mmio.wed))
+-		mt76_wed_dma_setup(dev, q, true);
++		return mt76_wed_dma_setup(dev, q, true);
++
++	return 0;
+ }
+ 
+ static inline void
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index dad8df3..a15048a 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -647,6 +647,22 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
+ 	napi_enable(&dev->mt76.tx_napi);
+ 	dev->dma_napi_ready = true;
+ 
++	/* The common allocator permits a partial refill. An empty host
++	 * ring cannot generate the first completion to trigger refill.
++	 */
++	if (mt7915_npu_is_98k(dev)) {
++		int i;
++
++		mt76_for_each_q_rx(mdev, i) {
++			struct mt76_queue *q = &mdev->q_rx[i];
++
++			if (mt76_queue_is_npu(q) || mt76_queue_is_wed_rro(q))
++				continue;
++			if (!q->queued)
++				return -ENOMEM;
++		}
++	}
++
+ 	return mt7915_dma_enable(dev, false);
+ }
+ 
+@@ -771,9 +787,14 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 
+ 	/* reset hw queues */
+ 	for (i = 0; i < __MT_TXQ_MAX; i++) {
+-		mt76_dma_reset_tx_queue(&dev->mt76, dev->mphy.q_tx[i]);
+-		if (mphy_ext)
+-			mt76_dma_reset_tx_queue(&dev->mt76, mphy_ext->q_tx[i]);
++		err = mt76_dma_reset_tx_queue(&dev->mt76, dev->mphy.q_tx[i]);
++		if (err && is_98k)
++			return err;
++		if (!mphy_ext)
++			continue;
++		err = mt76_dma_reset_tx_queue(&dev->mt76, mphy_ext->q_tx[i]);
++		if (err && is_98k)
++			return err;
+ 	}
+ 
+ 	for (i = 0; i < __MT_MCUQ_MAX; i++)
+@@ -788,8 +809,16 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 
+ 	mt76_tx_status_check(&dev->mt76, true);
+ 
+-	mt76_for_each_q_rx(&dev->mt76, i)
+-		mt76_queue_rx_reset(dev, i);
++	mt76_for_each_q_rx(&dev->mt76, i) {
++		if (!is_98k) {
++			mt76_queue_rx_reset(dev, i);
++			continue;
++		}
++
++		err = mt76_dma_rx_reset_checked(&dev->mt76, i);
++		if (err)
++			return err;
++	}
+ 
+ 	if (mt7915_npu_is_98k(dev)) {
+ 		u32 hif1_ofs = dev->hif2 ? MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0) : 0;

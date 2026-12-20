@@ -64,9 +64,9 @@ Failure handling and hardware validation remain open. Not active.
 -	i = mt76_wcid_alloc(dev->mt76.wcid_mask, MT7915_WTBL_STA);
 -	dev->mt76.global_wcid.idx = i;
 +	mt7915_global_wcid_init(dev);
- 	dev->recovery.hw_full_reset = false;
- 
- 	mutex_unlock(&dev->mt76.mutex);
+ 	spin_lock_bh(&dev->mt76.lock);
+ 	WRITE_ONCE(dev->recovery.state, MT_MCU_CMD_NORMAL_STATE);
+ 	WRITE_ONCE(dev->recovery.hw_full_reset, false);
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
 @@ -477,6 +477,7 @@
