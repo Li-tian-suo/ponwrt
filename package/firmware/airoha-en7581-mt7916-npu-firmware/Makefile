@@ -40,9 +40,10 @@ endef
 define Package/airoha-en7581-mt7916-npu-firmware/config
 	choice
 		prompt "EN7581 MT7916 NPU firmware provider"
+		default AIROHA_MT7916_NPU_SIRHEROBRINE23 if TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-ct && !TARGET_MULTI_PROFILE
 		default AIROHA_MT7916_NPU_VENDOR_98K
 		config AIROHA_MT7916_NPU_VENDOR_98K
-			bool "Vendor 98K (default)"
+			bool "Vendor 98K"
 		config AIROHA_MT7916_NPU_SIRHEROBRINE23
 			bool "Sirherobrine23/ClankerNPU (experimental)"
 			help
