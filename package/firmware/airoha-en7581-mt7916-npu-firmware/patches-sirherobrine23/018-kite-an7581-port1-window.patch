@@ -1,8 +1,8 @@
 diff --git a/npu_wifi_init.c b/npu_wifi_init.c
-index 4e0423e..007e87b 100644
+index 8691efb..04bef55 100644
 --- a/npu_wifi_init.c
 +++ b/npu_wifi_init.c
-@@ -187,6 +187,17 @@ void wifi_pcie_desc_alloc(void)
+@@ -189,6 +189,17 @@ void wifi_pcie_desc_alloc(void)
  #define KITE_DESC_BAND_OFF	0x6020
  #endif
  
@@ -20,7 +20,7 @@ index 4e0423e..007e87b 100644
  /* the window beside PCIE0_WIN: MAC space on AN758x, SCU on AN7552 */
  #ifdef AN7552
  #define KITE_WIN1_BASE		PCIE1_WIN_BASE
-@@ -286,8 +297,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
+@@ -288,8 +299,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
  
  	switch (wifi_pcie_port_type) {
  	case 1:
@@ -31,7 +31,7 @@ index 4e0423e..007e87b 100644
  		break;
  	case 0:
  		REG32(KITE_WIN1_BASE) = desc_type1 & 0x1FFFFFFF;
-@@ -297,8 +308,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
+@@ -299,8 +310,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
  		goto alloc_2g;
  	case 2:
  		if (band != 0) {
@@ -42,7 +42,7 @@ index 4e0423e..007e87b 100644
  			goto alloc_5g;
  		}
  		REG32(KITE_WIN1_BASE) = desc_type2 & 0x1FFFFFFF;
-@@ -306,8 +317,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
+@@ -308,8 +319,8 @@ int __attribute__((noinline)) wifi_npu_init(u32 band)
  		goto alloc_2g;
  	case 3:
  		if (band == 0) {

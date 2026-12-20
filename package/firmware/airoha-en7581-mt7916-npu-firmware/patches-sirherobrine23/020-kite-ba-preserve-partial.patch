@@ -1,0 +1,57 @@
+diff --git a/npu_wifi_rx.c b/npu_wifi_rx.c
+index 60f35e7..bc1f40f 100644
+--- a/npu_wifi_rx.c
++++ b/npu_wifi_rx.c
+@@ -249,7 +249,8 @@ static s32 kite_classify(s32 buf_id, u32 len, u32 band)
+ 		*(u16 *)(e + 18) = (pn.sn - 1) & 0xFFF;
+ 		*(u16 *)(e + 20) = pn.sn;
+ 		*(u8 *)(e + 24) = 4;
+-		*(u8 *)(e + 22) = pn.amsdu;
++		/* No prior subframe exists until in_order delivers this one. */
++		*(u8 *)(e + 22) = 0;
+ 	}
+ 	*(u8 *)(e + 25) = band;
+ 
+@@ -258,6 +259,14 @@ static s32 kite_classify(s32 buf_id, u32 len, u32 band)
+ 
+ 	sn = pn.sn;
+ 
++	/* A stale MPDU must not finish a different, partial A-MSDU.
++	 * Keep the check inside the slide loop too: updating state can
++	 * release queued frames and advance last past this packet.
++	 */
++	last = *(u16 *)(e + 18);
++	if (sn == last || ((sn - last) & 0x800))
++		goto stale_mpdu;
++
+ 	ba_state_update_locked(sn, pn.amsdu, e);
+ 	last = *(u16 *)(e + 18);
+ 
+@@ -277,12 +286,8 @@ static s32 kite_classify(s32 buf_id, u32 len, u32 band)
+ 		 * wrap must not rewind it or bypass BA via the fast path.
+ 		 * Incomplete A-MSDUs have not advanced last yet.
+ 		 */
+-		if (sn == last || ((sn - last) & 0x800)) {
+-			wifi_cnt_inc(band, sn == last ? 56 : 60);
+-			buf_id_free(0, band, pn.buf_id);
+-			ba_transaction_end(flags);
+-			return -1;
+-		}
++		if (sn == last || ((sn - last) & 0x800))
++			goto stale_mpdu;
+ 
+ 		if ((sn - ((last + win + 1) & 0xFFF)) & 0x800)
+ 			break;
+@@ -395,6 +400,12 @@ in_order:
+ 	*(u8 *)(e + 23) = 0;
+ 	ba_transaction_end(flags);
+ 	return -1;
++
++stale_mpdu:
++	wifi_cnt_inc(band, sn == last ? 56 : 60);
++	buf_id_free(0, band, pn.buf_id);
++	ba_transaction_end(flags);
++	return -1;
+ }
+ 
+ #if MAX_CORE_NUM <= 2

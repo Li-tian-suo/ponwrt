@@ -88,6 +88,7 @@ jobs:
               'CONFIG_TARGET_ALL_PROFILES': 'n',
               'CONFIG_TARGET_MULTI_PROFILE': 'y',
               'CONFIG_TARGET_PER_DEVICE_ROOTFS': 'y',
+              'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_fiberhome_hg5380a-ubi': 'y',
               'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_fiberhome_hg5580a-ubi': 'y',
               'CONFIG_PACKAGE_airoha-an7583-npu-firmware': 'n',
           }
@@ -113,8 +114,9 @@ jobs:
           PY
           make defconfig
           cp .config resolved-build.config
+          grep -Fxq 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_fiberhome_hg5380a-ubi=y' .config
           grep -Fxq 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_fiberhome_hg5580a-ubi=y' .config
-          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_.*=y$' .config)" -eq 1
+          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_.*=y$' .config)" -eq 2
           for p in $(cat required-packages.txt); do
             grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not selected: $p"; exit 1; }
           done
@@ -122,7 +124,7 @@ jobs:
       - name: Download sources
         run: make download -j"$(nproc)"
 
-      - name: Build shared UBI firmware
+      - name: Build UBI images firmware
         id: build_an7581
         run: |
           set -o pipefail
@@ -151,21 +153,23 @@ jobs:
           set -euo pipefail
           target=bin/targets/airoha/an7583
           mkdir -p release
-          find "$target" -maxdepth 1 -type f -name '*fiberhome_hg5580a-ubi*' -exec cp -t release {} +
-          find release -type f -name '*sysupgrade.itb' -print -quit | grep -q .
-          find release -type f -name '*recovery.itb' -print -quit | grep -q .
-          manifest="$(find release -type f -name '*.manifest' -print -quit)"
-          test -n "$manifest"
-          for p in $(cat required-packages.txt); do
-            awk -v p="$p" '$1 == p {found=1} END {exit !found}' "$manifest" || { echo "::error::Missing in image: $p"; exit 1; }
+          for model in hg5380a hg5580a; do
+            find "$target" -maxdepth 1 -type f -name "*fiberhome_${model}-ubi*" -exec cp -t release {} +
+            find release -type f -name "*fiberhome_${model}-ubi*sysupgrade.itb" -print -quit | grep -q .
+            find release -type f -name "*fiberhome_${model}-ubi*recovery.itb" -print -quit | grep -q .
+            manifest="$(find release -type f -name "*fiberhome_${model}-ubi*.manifest" -print -quit)"
+            test -n "$manifest"
+            for p in $(cat required-packages.txt); do
+              awk -v p="$p" '$1 == p {found=1} END {exit !found}' "$manifest" || { echo "::error::Missing in image: $p"; exit 1; }
+            done
+            if awk '$1=="airoha-an7583-npu-firmware" {found=1} END {exit !found}' "$manifest"; then
+              echo "::error::Unexpected vendor NPU package in FiberHome image"; exit 1
+            fi
           done
-          if awk '$1=="airoha-an7583-npu-firmware" {found=1} END {exit !found}' "$manifest"; then
-            echo "::error::Unexpected vendor NPU package in FiberHome image"; exit 1
-          fi
           cp resolved-build.config source-revisions.txt required-packages.txt release/
           (cd release && sha256sum -- * > sha256sums)
 
-      - name: Upload HG5380A-HG5580A shared UBI
+      - name: Upload HG5380A-HG5580A UBI images
         uses: actions/upload-artifact@v4
         with:
           name: HG5380A-HG5580A-UBI-Full

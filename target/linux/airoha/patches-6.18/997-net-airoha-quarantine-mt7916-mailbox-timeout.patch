@@ -21,7 +21,7 @@ Other NPU firmware profiles retain their upstream behavior.
  	memcpy(core->buf, data, len);
  	dma_wmb();
  
-@@ -210,6 +216,10 @@
+@@ -210,8 +216,12 @@
  	ret = regmap_read_poll_timeout_atomic(npu->regmap,
  					      REG_CR_MBQ0_CTRL(3) + offset,
  					      val, (val & MBOX_MSG_DONE),
@@ -32,9 +32,11 @@ Other NPU firmware profiles retain their upstream behavior.
 +
  	if (!ret && FIELD_GET(MBOX_MSG_STATUS, val) != NPU_MBOX_SUCCESS)
  		ret = -EINVAL;
+ 
+ 	/* Copy the trailing reply_len bytes of the response. */
 --- a/include/linux/soc/airoha/airoha_offload.h
 +++ b/include/linux/soc/airoha/airoha_offload.h
-@@ -228,5 +228,7 @@
+@@ -228,6 +228,8 @@
  	dma_addr_t hostadpt_buf_dma[AIROHA_NPU_HOSTADPT_NUM_RINGS];
  	bool mt7916_rx_only;
  	bool wlan_mem_initialized;
@@ -42,3 +44,4 @@ Other NPU firmware profiles retain their upstream behavior.
 +	bool mailbox_faulted;
  
  	struct {
+ 		int (*ppe_init)(struct airoha_npu *npu);

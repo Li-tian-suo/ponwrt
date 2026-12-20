@@ -500,7 +500,7 @@ Index: b/drivers/net/pcs/airoha/pcs-an7581.c
 ===================================================================
 --- a/drivers/net/pcs/airoha/pcs-an7581.c
 +++ b/drivers/net/pcs/airoha/pcs-an7581.c
-@@ -4,7 +4,8 @@
+@@ -4,8 +4,9 @@
   * Author: Christian Marangi <ansuelsmth@gmail.com>
   */
  #include <linux/math.h>
@@ -509,6 +509,7 @@ Index: b/drivers/net/pcs/airoha/pcs-an7581.c
  #include <linux/phylink.h>
  #include <linux/regmap.h>
  
+ #include "pcs-airoha.h"
 @@ -1821,6 +1822,1476 @@ static void an7581_pcs_cdr_reset(struct
  			  AIROHA_PCS_PMA_FORCE_SEL_DA_CDR_LPF_LCK2DATA);
  }

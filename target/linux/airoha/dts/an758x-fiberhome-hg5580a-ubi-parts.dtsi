@@ -244,6 +244,7 @@
 		 */
 		partition@ec00000 {
 			label = "bosacal";
+			read-only;
 			reg = <0xec00000 0x40000>;
 			compatible = "nvmem-cells";
 			#address-cells = <1>;
@@ -256,6 +257,7 @@
 
 		partition@ec40000 {
 			label = "identity";
+			read-only;
 			reg = <0xec40000 0x40000>;
 			compatible = "nvmem-cells";
 			#address-cells = <1>;

@@ -969,7 +969,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  #define AIROHA_PCS_PMA_DIG_RESERVE_29		0x910
  #define   AIROHA_PCS_PMA_2L_TX_RATE_CTRL	GENMASK(1, 0)
  #define   AIROHA_PCS_PMA_2L_RX_RATE_CTRL	GENMASK(5, 4)
-@@ -1205,8 +1610,21 @@
+@@ -1205,10 +1610,23 @@
  #define AIROHA_PCS_MAX_CALIBRATION_TRY		50
  #define AIROHA_PCS_MAX_RX_SIGDET_TRY		6
  #define AIROHA_PCS_MAX_RX_SIGDET_PRESENCE_CNT	4
@@ -991,6 +991,8 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  enum xfi_port_type {
  	AIROHA_PCS_ETH,
  	AIROHA_PCS_PON,
+ 	AIROHA_PCS_USB,
+ 	AIROHA_PCS_PCIE,
 @@ -1254,6 +1672,11 @@ struct airoha_pcs_match_data {
  	int num_port;
  	enum xfi_port_type port_type;

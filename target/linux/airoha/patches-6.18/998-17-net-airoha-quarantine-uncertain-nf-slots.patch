@@ -7,12 +7,14 @@ successful flows unchanged. Count UDP GC expiry only after successful free.
 
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -729,4 +729,5 @@
+@@ -727,6 +727,7 @@
  	AIROHA_PPE_SLOT_OWNER_NONE,
  	AIROHA_PPE_SLOT_OWNER_NF,
  	AIROHA_PPE_SLOT_OWNER_INTRA,
 +	AIROHA_PPE_SLOT_OWNER_UNCERTAIN,
  };
+ 
+ struct airoha_intra_flow;
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
 @@ -1034,10 +1034,17 @@

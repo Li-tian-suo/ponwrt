@@ -52,7 +52,7 @@ Signed-off-by: pbs05 <27010143+pbs05@users.noreply.github.com>
  	const size_t nchips;
  	const struct spinand_manufacturer_ops *ops;
  };
-@@ -360,8 +363,9 @@ struct spinand_manufacturer {
+@@ -360,10 +363,11 @@ struct spinand_manufacturer {
  /* SPI NAND manufacturers */
  extern const struct spinand_manufacturer alliancememory_spinand_manufacturer;
  extern const struct spinand_manufacturer ato_spinand_manufacturer;
@@ -62,6 +62,8 @@ Signed-off-by: pbs05 <27010143+pbs05@users.noreply.github.com>
  extern const struct spinand_manufacturer etron_spinand_manufacturer;
  extern const struct spinand_manufacturer fmsh_spinand_manufacturer;
  extern const struct spinand_manufacturer foresee_spinand_manufacturer;
+ extern const struct spinand_manufacturer gigadevice_spinand_manufacturer;
+ extern const struct spinand_manufacturer heyangtek_spinand_manufacturer;
 --- a/drivers/mtd/nand/spi/core.c
 +++ b/drivers/mtd/nand/spi/core.c
 @@ -14,6 +14,7 @@

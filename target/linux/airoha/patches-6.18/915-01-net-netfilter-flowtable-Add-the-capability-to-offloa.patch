@@ -102,7 +102,7 @@ Signed-off-by: Lorenzo Bianconi <lorenzo@kernel.org>
  		key->tcp.flags = 0;
 --- a/net/netfilter/nft_flow_offload.c
 +++ b/net/netfilter/nft_flow_offload.c
-@@ -8,7 +8,8 @@
+@@ -8,8 +8,9 @@
  #include <linux/spinlock.h>
  #include <linux/if_vlan.h>
  #include <linux/netfilter/nf_conntrack_common.h>
@@ -111,6 +111,7 @@ Signed-off-by: Lorenzo Bianconi <lorenzo@kernel.org>
  #include <net/ip.h>
  #include <net/flow.h>
  #include <net/netfilter/nf_tables.h>
+ #include <net/netfilter/nf_tables_core.h>
 @@ -20,6 +21,27 @@ struct nft_flow_offload {
  	struct nft_flowtable	*flowtable;
  };

@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mt76
-PKG_RELEASE:=10
+PKG_RELEASE:=12
 
 PKG_LICENSE:=BSD-3-Clause-Clear
 PKG_LICENSE_FILES:=
@@ -239,7 +239,7 @@ define KernelPackage/mt7915e
   FILES:= $(PKG_BUILD_DIR)/mt7915/mt7915e.ko
   AUTOLOAD:=$(call AutoProbe,mt7915e)
 ifdef CONFIG_TARGET_airoha_an7581
-  MODPARAMS.mt7915e:=wed_enable=Y npu_enable=1
+  MODPARAMS.mt7915e:=wed_enable=Y
 else ifneq ($(CONFIG_TARGET_mediatek_filogic)$(CONFIG_TARGET_mediatek_mt7622),)
   MODPARAMS.mt7915e:=wed_enable=Y
 endif

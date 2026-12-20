@@ -81,14 +81,11 @@ define Device/nokia_xg-040g-mf-ubi
 endef
 TARGET_DEVICES += nokia_xg-040g-mf-ubi
 
-# HG5380A and HG5580A share the validated single-UBI image.
-define Device/fiberhome_hg5580a-ubi
+
+define Device/fiberhome_hg5x80a-ubi
   $(call Device/FitImageLzma)
   DEVICE_VENDOR := FiberHome
-  DEVICE_MODEL := HG5580A / HG5380A
   DEVICE_VARIANT := (UBI)
-  DEVICE_DTS := an7583-fiberhome-hg5580a-ubi
-  SUPPORTED_DEVICES := fiberhome,hg5580a-ubi fiberhome,hg5380a-ubi
   # Avoid the 0x87000000-0x8a000000 QDMA reserved-memory windows.
   KERNEL_LOADADDR := 0x8a000000
   BLOCKSIZE := 128k
@@ -107,5 +104,18 @@ define Device/fiberhome_hg5580a-ubi
 	airoha-ponctl airoha-pond luci-app-onu fitblk ubi-utils nand-utils \
 	kmod-nf-conntrack-bridge kmod-usb3 $(AIROHA_USB_STORAGE_PACKAGES) \
 	-airoha-an7583-npu-firmware fiberhome-an7583-npu-firmware
+endef
+
+define Device/fiberhome_hg5380a-ubi
+  $(call Device/fiberhome_hg5x80a-ubi)
+  DEVICE_MODEL := HG5380A
+  DEVICE_DTS := an7583-fiberhome-hg5380a-ubi
+endef
+TARGET_DEVICES += fiberhome_hg5380a-ubi
+
+define Device/fiberhome_hg5580a-ubi
+  $(call Device/fiberhome_hg5x80a-ubi)
+  DEVICE_MODEL := HG5580A
+  DEVICE_DTS := an7583-fiberhome-hg5580a-ubi
 endef
 TARGET_DEVICES += fiberhome_hg5580a-ubi

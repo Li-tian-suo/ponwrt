@@ -1,0 +1,427 @@
+--- a/mt76.h
++++ b/mt76.h
+@@ -477,6 +477,7 @@
+ 	u16 head;
+ 	u16 size;
+ 	u16 nframes;
++	u32 timeout_frames;
+ 
+ 	u8 num;
+ 
+--- a/agg-rx.c
++++ b/agg-rx.c
+@@ -52,15 +52,17 @@
+ 	}
+ }
+ 
+-static void
++static unsigned long
+ mt76_rx_aggr_check_release(struct mt76_rx_tid *tid, struct sk_buff_head *frames)
+ {
+ 	struct mt76_rx_status *status;
+ 	struct sk_buff *skb;
++	u32 now = jiffies, timeout = mt76_aggr_tid_to_timeo(tid->num);
++	unsigned long delay = timeout;
+ 	int start, idx, nframes;
+ 
+ 	if (!tid->nframes)
+-		return;
++		return 0;
+ 
+ 	mt76_rx_aggr_release_head(tid, frames);
+ 
+@@ -70,21 +72,28 @@
+ 	for (idx = (tid->head + 1) % tid->size;
+ 	     idx != start && nframes;
+ 	     idx = (idx + 1) % tid->size) {
++		u32 expires;
++
+ 		skb = tid->reorder_buf[idx];
+ 		if (!skb)
+ 			continue;
+ 
+ 		nframes--;
+ 		status = (struct mt76_rx_status *)skb->cb;
+-		if (!time_after32(jiffies,
+-				  status->reorder_time +
+-				  mt76_aggr_tid_to_timeo(tid->num)))
++		/* Equality is due. Requeuing for a full interval at
++		 * this point could double the hold time for a TCP gap.
++		 */
++		expires = status->reorder_time + timeout;
++		if (time_before32(now, expires)) {
++			delay = min_t(unsigned long, delay, expires - now);
+ 			continue;
++		}
+ 
+ 		mt76_rx_aggr_release_frames(tid, frames, status->seqno);
+ 	}
+ 
+ 	mt76_rx_aggr_release_head(tid, frames);
++	return tid->nframes ? delay : 0;
+ }
+ 
+ static void
+@@ -94,7 +103,7 @@
+ 					       reorder_work.work);
+ 	struct mt76_dev *dev = tid->dev;
+ 	struct sk_buff_head frames;
+-	int nframes;
++	unsigned long delay;
+ 
+ 	__skb_queue_head_init(&frames);
+ 
+@@ -102,14 +111,14 @@
+ 	rcu_read_lock();
+ 
+ 	spin_lock(&tid->lock);
+-	mt76_rx_aggr_check_release(tid, &frames);
+-	nframes = tid->nframes;
++	delay = mt76_rx_aggr_check_release(tid, &frames);
++	tid->timeout_frames += skb_queue_len(&frames);
++	if (delay && !tid->stopped)
++		ieee80211_queue_delayed_work(dev->hw, &tid->reorder_work, delay);
+ 	spin_unlock(&tid->lock);
+ 
+-	if (nframes)
+-		ieee80211_queue_delayed_work(tid->dev->hw, &tid->reorder_work,
+-					     mt76_aggr_tid_to_timeo(tid->num));
+-	mt76_rx_complete(dev, &frames, NULL);
++	if (!skb_queue_empty(&frames))
++		mt76_rx_complete(dev, &frames, NULL);
+ 
+ 	rcu_read_unlock();
+ 	local_bh_enable();
+@@ -236,8 +245,10 @@
+ 	tid->nframes++;
+ 	mt76_rx_aggr_release_head(tid, frames);
+ 
+-	ieee80211_queue_delayed_work(tid->dev->hw, &tid->reorder_work,
+-				     mt76_aggr_tid_to_timeo(tid->num));
++	/* Once armed, the worker schedules the earliest remaining expiry. */
++	if (tid->nframes == 1)
++		ieee80211_queue_delayed_work(tid->dev->hw, &tid->reorder_work,
++					     mt76_aggr_tid_to_timeo(tid->num));
+ 
+ out:
+ 	spin_unlock_bh(&tid->lock);
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -51,6 +51,7 @@
+ 	struct napi_struct napi;
+ 	struct mt7915_npu_desc *desc;
+ 	dma_addr_t desc_dma;
++	struct page_pool *pool;
+ 	struct page *buf_pages[MT7915_NPU_DESC_NUM];
+ 	dma_addr_t page_dma[MT7915_NPU_DESC_NUM];
+ 	void *buf;
+@@ -81,6 +82,8 @@
+ 	atomic64_t alloc_fail;
+ 	atomic64_t short_frame;
+ 	atomic64_t reassembled;
++	atomic64_t page_handoffs;
++	atomic64_t page_fallbacks;
+ 	/* Raw Kite word 2 values, not PPE reasons or FOE indexes. */
+ 	atomic64_t kite_word2[3];
+ };
+@@ -310,6 +313,54 @@
+ 	q->total = 0;
+ }
+ 
++/* Kite reads word 3 afresh after observing the slot free. Keep the
++ * DMA start cache aligned and leave space for skb_shared_info.
++ */
++#define KITE_HEADROOM SKB_DATA_ALIGN(NET_SKB_PAD)
++
++static struct page *kite_alloc_rx_page(struct mt7915_npu_queue *q, gfp_t gfp,
++				      dma_addr_t *addr)
++{
++	struct page *page = page_pool_alloc_pages(q->pool, gfp | GFP_DMA32);
++	dma_addr_t dma;
++
++	if (!page)
++		return NULL;
++	dma = page_pool_get_dma_addr(page);
++	if (unlikely(dma > U32_MAX - (PAGE_SIZE - 1))) {
++		page_pool_put_full_page(q->pool, page, false);
++		return NULL;
++	}
++	*addr = dma + KITE_HEADROOM;
++	return page;
++}
++
++static struct sk_buff *kite_take_rx_page(struct mt7915_npu_queue *q, u32 len)
++{
++	unsigned int idx = q->head;
++	struct page *next;
++	struct sk_buff *skb;
++	dma_addr_t dma;
++
++	next = kite_alloc_rx_page(q, GFP_ATOMIC | __GFP_NOWARN, &dma);
++	if (!next)
++		return NULL;
++	skb = napi_build_skb(page_address(q->buf_pages[idx]), PAGE_SIZE);
++	if (!skb) {
++		page_pool_put_full_page(q->pool, next, true);
++		return NULL;
++	}
++	skb->dev = q->napi.dev;
++	skb_reserve(skb, KITE_HEADROOM);
++	skb_put(skb, len);
++	skb_mark_for_recycle(skb);
++	q->buf_pages[idx] = next;
++	q->page_dma[idx] = dma;
++	/* The poller's dma_wmb publishes this before clearing DONE. */
++	WRITE_ONCE(q->desc[idx].addr, lower_32_bits(dma));
++	return skb;
++}
++
+ /* Normal packets may be interleaved between the fragments of a large packet. */
+ static struct sk_buff *mt7915_npu_rx(struct mt7915_npu_queue *q, u32 ctrl,
+ 				      u32 info, void *data)
+@@ -334,6 +385,11 @@
+ 		goto invalid;
+ 
+ 	if (cur == len) {
++		if (q->pool && len >= 256) {
++			skb = kite_take_rx_page(q, len);
++			if (skb)
++				return skb;
++		}
+ 		skb = napi_alloc_skb(&q->napi, len);
+ 		if (skb)
+ 			skb_put_data(skb, data, len);
+@@ -390,10 +446,13 @@
+ 	enum mt76_rxq_id qid = MT_RXQ_NPU0 + q->local_band;
+ 	bool is_98k = airoha_npu_is_mt7916_rx_only(npu);
+ 	bool is_kite = airoha_npu_is_mt7916_kite(npu);
+-	unsigned int word2[3] = {}, packets = 0;
++	unsigned int word2[3] = {}, packets = 0, handoffs = 0, fallbacks = 0;
+ 	int done = 0;
+ 	s64 max;
+ 
++	if (unlikely(!budget))
++		return 0;
++
+ 	atomic64_inc(&q->napi_polls);
+ 	rcu_read_lock();
+ 	while (done < budget) {
+@@ -401,6 +460,8 @@
+ 		struct sk_buff *skb;
+ 		u32 ctrl = READ_ONCE(desc->ctrl);
+ 		u32 info, vendor;
++		struct page *old_page = q->buf_pages[q->head];
++		bool handed_off;
+ 
+ 		if (!(ctrl & MT7915_NPU_RX_DONE))
+ 			break;
+@@ -417,7 +478,12 @@
+ 			vendor = READ_ONCE(desc->vendor);
+ 			if (is_kite)
+ 				word2[min_t(u32, vendor, 2)]++;
+-			if (sync_len && !q->shared_desc)
++			if (q->pool) {
++				sync_len = min_t(u32, sync_len, MT7916_KITE_COPY_MAX);
++				if (sync_len)
++					page_pool_dma_sync_for_cpu(q->pool, old_page, 0,
++								   sync_len);
++			} else if (sync_len && !q->shared_desc)
+ 				dma_sync_single_for_cpu(npu->dev,
+ 							q->page_dma[q->head],
+ 							sync_len,
+@@ -425,7 +491,15 @@
+ 			skb = mt7915_npu_rx(q, ctrl, info,
+ 					    q->shared_desc ?
+ 					    q->buf + q->head * MT7915_NPU_BUF_SIZE :
+-					    page_address(q->buf_pages[q->head]));
++					    page_address(q->buf_pages[q->head]) +
++					    (q->pool ? KITE_HEADROOM : 0));
++			handed_off = q->pool && old_page != q->buf_pages[q->head];
++			if (handed_off)
++				handoffs++;
++			else if (q->pool && cur >= 256 &&
++				 cur == FIELD_GET(NPU_RX_DMA_DESC_LEN_MASK, ctrl) &&
++				 cur <= MT7916_KITE_COPY_MAX)
++				fallbacks++;
+ 			if (skb && skb->len >= MT_TXD_SIZE) {
+ 				/* Kite word 2 is a classifier indicator, not the
+ 				 * extended host PN/PPE status. Do not synthesize it.
+@@ -441,7 +515,15 @@
+ 				dev_kfree_skb_any(skb);
+ 			}
+ 
+-			if (sync_len && !q->shared_desc)
++			/* Pool pages are synced on allocation/recycle. A copy
++			 * fallback only reads the old page, which stays mapped.
++			 */
++			if (sync_len && q->pool && !handed_off)
++				dma_sync_single_range_for_device(npu->dev,
++					q->page_dma[q->head] - KITE_HEADROOM,
++					KITE_HEADROOM, sync_len,
++					DMA_BIDIRECTIONAL);
++			else if (sync_len && !q->pool && !q->shared_desc)
+ 				dma_sync_single_for_device(npu->dev,
+ 							   q->page_dma[q->head],
+ 							   sync_len,
+@@ -460,6 +542,10 @@
+ 
+ 		atomic64_add(done, &q->descriptors);
+ 		atomic64_add(packets, &q->packets);
++		if (handoffs)
++			atomic64_add(handoffs, &q->page_handoffs);
++		if (fallbacks)
++			atomic64_add(fallbacks, &q->page_fallbacks);
+ 		if (is_kite)
+ 			for (i = 0; i < ARRAY_SIZE(word2); i++)
+ 				if (word2[i])
+@@ -477,7 +563,7 @@
+ 		max = prev;
+ 	}
+ 
+-	/* Return descriptors only after all packet bytes have been copied. */
++	/* Publish all replacement addresses before updating the consumer index. */
+ 	dma_wmb();
+ 	regmap_write(npu->regmap, q->regs + 0xc, q->head);
+ 	mt76_rx_poll_complete(&dev->mt76, qid, napi);
+@@ -528,6 +614,10 @@
+ 			synchronize_irq(q->irq);
+ 		if (q->napi_enabled) {
+ 			napi_disable(&q->napi);
++			/* The poller may still unmask the IRQ after releasing
++			 * NAPI ownership. Its RCU section covers that write.
++			 */
++			synchronize_net();
+ 			q->napi_enabled = false;
+ 		}
+ 		/* A poll completing concurrently with stop must leave IRQs masked. */
+@@ -579,8 +669,11 @@
+ 			continue;
+ 		if (q->irq_added)
+ 			free_irq(q->irq, q);
+-		if (q->napi_added)
++		if (q->napi_added) {
++			if (q->pool)
++				page_pool_disable_direct_recycling(q->pool);
+ 			netif_napi_del(&q->napi);
++		}
+ 		mt7915_npu_drop_partial(q);
+ 		if (retain)
+ 			continue;
+@@ -595,11 +688,18 @@
+ 		for (j = 0; j < MT7915_NPU_DESC_NUM; j++) {
+ 			if (!q->buf_pages[j])
+ 				continue;
++			if (q->pool) {
++				page_pool_put_full_page(q->pool, q->buf_pages[j], false);
++				q->buf_pages[j] = NULL;
++				continue;
++			}
+ 			dma_unmap_page(priv->npu->dev, q->page_dma[j],
+ 				       MT7915_NPU_BUF_SIZE, DMA_FROM_DEVICE);
+ 			__free_page(q->buf_pages[j]);
+ 			q->buf_pages[j] = NULL;
+ 		}
++		if (q->pool)
++			page_pool_destroy(q->pool);
+ 	}
+ 
+ 	/* The transport owns this device, independently of mt76 DMA setup. */
+@@ -833,6 +933,22 @@
+ 			err = -EOVERFLOW;
+ 			goto cleanup;
+ 		}
++		if (!q->shared_desc && mt7915_npu_is_kite(dev) &&
++		    SKB_WITH_OVERHEAD(PAGE_SIZE) >= KITE_HEADROOM + MT7916_KITE_COPY_MAX) {
++			struct page_pool_params pp = {
++				.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
++				.pool_size = MT7915_NPU_DESC_NUM,
++				.nid = NUMA_NO_NODE,
++				.dev = npu->dev,
++				.dma_dir = DMA_BIDIRECTIONAL,
++				.offset = KITE_HEADROOM,
++				.max_len = SKB_DATA_ALIGN(MT7916_KITE_COPY_MAX),
++			};
++
++			q->pool = page_pool_create(&pp);
++			if (IS_ERR(q->pool))
++				q->pool = NULL;
++		}
+ 		for (j = 0; j < MT7915_NPU_DESC_NUM; j++) {
+ 			struct page *page;
+ 			dma_addr_t dma;
+@@ -842,6 +958,17 @@
+ 							j * MT7915_NPU_BUF_SIZE);
+ 				continue;
+ 			}
++			if (q->pool) {
++				page = kite_alloc_rx_page(q, GFP_KERNEL, &dma);
++				if (!page) {
++					err = -ENOMEM;
++					goto cleanup;
++				}
++				q->buf_pages[j] = page;
++				q->page_dma[j] = dma;
++				q->desc[j].addr = lower_32_bits(dma);
++				continue;
++			}
+ 			page = alloc_page(GFP_KERNEL | GFP_DMA32);
+ 			if (!page) {
+ 				err = -ENOMEM;
+@@ -865,6 +992,8 @@
+ 
+ 		netif_napi_add(priv->napi_dev, &q->napi, mt7915_npu_poll);
+ 		q->napi_added = true;
++		if (q->pool)
++			page_pool_enable_direct_recycling(q->pool, &q->napi);
+ 		err = request_irq(q->irq, mt7915_npu_irq, IRQF_SHARED,
+ 				  "mt7915-npu-rx", q);
+ 		if (err)
+@@ -1324,6 +1453,7 @@
+ 			"submit", "complete", "stale",
+ 			"clear_fail", "timeout", "poison_drop",
+ 			"frame_2g", "frame_5g", "kick_2g", "kick_5g",
++			"pi_blocked_5g", "pi_resumed_5g", "pi_full_5g", "pi_failed_5g",
+ 		};
+ 		static const unsigned int hart_off[] = {
+ 			0x00, 0x04, 0x14, 0x18,
+@@ -1333,6 +1463,29 @@
+ 		unsigned int j, h;
+ 		int err;
+ 
++		rcu_read_lock();
++		for (i = 0; i < ARRAY_SIZE(dev->mt76.wcid); i++) {
++			struct mt76_wcid *wcid = rcu_dereference(dev->mt76.wcid[i]);
++
++			if (!wcid)
++				continue;
++			for (j = 0; j < ARRAY_SIZE(wcid->aggr); j++) {
++				struct mt76_rx_tid *tid = rcu_dereference(wcid->aggr[j]);
++				u32 expired;
++				u16 pending;
++
++				if (!tid)
++					continue;
++				spin_lock_bh(&tid->lock);
++				expired = tid->timeout_frames;
++				pending = tid->nframes;
++				spin_unlock_bh(&tid->lock);
++				seq_printf(s, "ba: wcid=%d tid=%u pending=%u timeout_frames=%u\n",
++					   i, j, pending, expired);
++			}
++		}
++		rcu_read_unlock();
++
+ 		seq_puts(s, "ppe_metadata_available: 0\n");
+ 		for (j = 0; j < ARRAY_SIZE(hdr); j++) {
+ 			err = regmap_read(priv->npu->regmap, 0x6800 + j * 4,
+@@ -1393,6 +1546,10 @@
+ 
+ 		if (!(priv->band_mask & BIT(i)))
+ 			continue;
++		if (airoha_npu_is_mt7916_kite(priv->npu))
++			seq_printf(s, "band%d: page_pool=%u handoffs=%lld fallbacks=%lld\n",
++				   i, !!q->pool, atomic64_read(&q->page_handoffs),
++				   atomic64_read(&q->page_fallbacks));
+ 		seq_printf(s, "band%d: channel=%u irq=%d interrupts=%lld descriptors=%lld packets=%lld\n",
+ 			   i, q->band, q->irq, atomic64_read(&q->interrupts),
+ 			   atomic64_read(&q->descriptors), atomic64_read(&q->packets));
