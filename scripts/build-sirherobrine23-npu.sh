@@ -13,7 +13,7 @@ rev=8872070fc3859fe45b41af8acc72be2553ecce71
 dl="${DL_DIR:-$root/dl}"
 mkdir -p "$dl"
 dl="$(cd "$dl" && pwd)"
-dest="$dl/sirherobrine23-clankernpu-$rev-an7581-mt7916-r13-ct2-pressure1"
+dest="$dl/sirherobrine23-clankernpu-$rev-an7581-mt7916-r13-ct2-compact1"
 patchdir="$root/package/firmware/airoha-en7581-mt7916-npu-firmware/patches-sirherobrine23"
 patches=(
   001-an7581-kite-tdma-length-bounds.patch
@@ -38,6 +38,13 @@ patches=(
   020-kite-ba-preserve-partial.patch
   021-kite-single-return-owner.patch
   022-kite-host-ring-backpressure.patch
+  023-kite-drain-ready-5g-bursts.patch
+  024-kite-batch-host-producer-index.patch
+  025-kite-overlap-host-descriptor-publication.patch
+  026-kite-prepare-next-frame-during-host-dma.patch
+  027-kite-retire-previous-frame-under-next-dma.patch
+  028-kite-bulk-host-handoff.patch
+  029-kite-compact-pinode.patch
 )
 # The package and this script must consume identical ordered patches.
 pkg="$root/package/firmware/airoha-en7581-mt7916-npu-firmware/Makefile"

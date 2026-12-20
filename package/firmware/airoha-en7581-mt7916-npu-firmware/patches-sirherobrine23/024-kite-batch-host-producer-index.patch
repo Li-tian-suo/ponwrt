@@ -1,0 +1,89 @@
+--- a/npu_hostadpt.c
++++ b/npu_hostadpt.c
+@@ -161,6 +161,29 @@
+ 	return 0;
+ }
+ 
++#if defined(AN7581) && defined(MT7916)
++/* Core 3 is the sole writer. Scope the cached cursor to one piNode
++ * burst. Fragments and band 0 run outside this interval. */
++static u32 kite_pi_next;
++static u8 kite_pi_active, kite_pi_dirty;
++
++void kite_pi_begin(void)
++{
++	kite_pi_active = 1;
++	kite_pi_dirty = 0;
++}
++
++void kite_pi_end(void)
++{
++	if (kite_pi_dirty) {
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		REG32(HOSTADPT_RX_DMA_IDX(1)) = kite_pi_next;
++	}
++	kite_pi_active = 0;
++	kite_pi_dirty = 0;
++}
++#endif
++
+ int host_ring_submit(u32 buf_addr, u16 pkt_len, u32 band,
+ 			    u16 wcid, u8 amsdu, u8 fwd_type,
+ 			    u16 orig_len, u8 is_last, u32 info)
+@@ -222,7 +245,12 @@
+ 		return 0;
+ 
+ 	} else if (band == 1) {
+-		idx = REG32(HOSTADPT_RX_DMA_IDX(1));
++#if defined(AN7581) && defined(MT7916)
++		if (kite_pi_active && kite_pi_dirty)
++			idx = kite_pi_next;
++		else
++#endif
++			idx = REG32(HOSTADPT_RX_DMA_IDX(1));
+ 		ring_base = hostadpt_rx_ring_base;
+ 		if (!ring_base || idx >= HOSTADPT_RING_SIZE)
+ 			return -1;
+@@ -259,6 +287,13 @@
+ 				     amsdu, fwd_type, orig_len, is_last, info);
+ 		if (ret)
+ 			return ret;
++#if defined(AN7581) && defined(MT7916)
++		if (kite_pi_active) {
++			kite_pi_next = (idx + 1) % HOSTADPT_RING_SIZE;
++			kite_pi_dirty = 1;
++			return 0;
++		}
++#endif
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		idx++;
+ 		REG32(HOSTADPT_RX_DMA_IDX(1)) = (idx < HOSTADPT_RING_SIZE) ? idx : 0;
+--- a/npu_wifi.h
++++ b/npu_wifi.h
+@@ -167,6 +167,10 @@
+ 		int classify_result, u8 tunnel);
+ #ifdef WIFI_KITE
+ int wifi_pkt_queue_init(u32 band);
++#if defined(AN7581) && defined(MT7916)
++void kite_pi_begin(void);
++void kite_pi_end(void);
++#endif
+ void pinode_drain(u32 band);
+ void rxnode_drain(u32 band);
+ int pkt_forward_bme(s32 buf_id, u32 wcid, u32 info);
+--- a/npu_wifi_fwd.c
++++ b/npu_wifi_fwd.c
+@@ -337,10 +337,13 @@
+ 	if (band == 1) {
+ 		u32 n;
+ 
++		kite_pi_begin();
+ 		for (n = 0; n < 8 && rxd_5g_init_done &&
+ 		     hostadpt_tx_ring_ready && !(wifi_debug_flags & 2); n++)
+ 			if (!pinode_drain_one(1))
+ 				break;
++		/* Publish the completed prefix even after BUSY or DMA failure. */
++		kite_pi_end();
+ 		if (n == 8)
+ 			NDBG_CNT(NC_KITE_PI_BATCH_5G);
+ 		return;

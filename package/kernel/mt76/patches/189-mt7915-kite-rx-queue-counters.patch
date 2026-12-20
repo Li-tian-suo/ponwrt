@@ -1,0 +1,10 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -1482,6 +1482,7 @@
+ 			"clear_fail", "timeout", "poison_drop",
+ 			"frame_2g", "frame_5g", "kick_2g", "kick_5g",
+ 			"pi_blocked_5g", "pi_resumed_5g", "pi_full_5g", "pi_failed_5g",
++			"pi_batch_5g", "pi_lock_fail_5g", "rx_noid_5g",
+ 		};
+ 		static const unsigned int hart_off[] = {
+ 			0x00, 0x04, 0x14, 0x18,

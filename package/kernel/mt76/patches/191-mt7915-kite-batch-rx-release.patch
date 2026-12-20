@@ -1,0 +1,90 @@
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -439,6 +439,37 @@
+ 	return NULL;
+ }
+ 
++/* On Kite the device checks DONE directly before reading the DMA
++ * address. Publish a whole group of replacements before clearing any
++ * DONE bit. Each staged skb owns a detached page or a private copy.
++ * No descriptor or payload reference survives its return to hardware.
++ */
++#define KITE_RX_GROUP 16
++static inline void kite_rx_release(struct mt7915_npu_queue *q,
++				   enum mt76_rxq_id qid,
++				   struct sk_buff **batch, int count, int nr)
++{
++	unsigned int idx = (q->head + MT7915_NPU_DESC_NUM - count) %
++			   MT7915_NPU_DESC_NUM;
++	int i;
++
++	dma_wmb();
++	for (i = 0; i < count; i++) {
++		WRITE_ONCE(q->desc[idx].ctrl, 0);
++		idx = (idx + 1) % MT7915_NPU_DESC_NUM;
++	}
++
++	/* Preserve arrival order, including events interleaved with data.
++	 * Kite has no extended PN/PPE word. The regular mt76 receive path
++	 * still performs reorder, PN checks and GRO under this NAPI owner.
++	 */
++	for (i = 0; i < nr; i++) {
++		u32 info = 0;
++
++		mt7915_queue_rx_skb(&q->dev->mt76, qid, batch[i], &info);
++	}
++}
++
+ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
+ {
+ 	struct mt7915_npu_queue *q = container_of(napi, typeof(*q), napi);
+@@ -448,6 +479,9 @@
+ 	bool is_98k = airoha_npu_is_mt7916_rx_only(npu);
+ 	bool is_kite = airoha_npu_is_mt7916_kite(npu);
+ 	unsigned int word2[3] = {}, packets = 0, handoffs = 0, fallbacks = 0;
++	struct sk_buff *batch[KITE_RX_GROUP];
++	bool bulk = is_kite && q->band == 1 && q->pool;
++	int staged = 0, consumed = 0;
+ 	int first_pass = 0, before;
+ 	int done = 0;
+ 	s64 max;
+@@ -512,7 +546,12 @@
+ 
+ 				memset(skb->cb, 0, sizeof(skb->cb));
+ 				packets++;
+-				mt7915_queue_rx_skb(&dev->mt76, qid, skb, &rx_info);
++				if (bulk) {
++					prefetch(skb->data);
++					batch[staged++] = skb;
++				} else {
++					mt7915_queue_rx_skb(&dev->mt76, qid, skb, &rx_info);
++				}
+ 			} else {
+ 				if (skb)
+ 					atomic64_inc(&q->short_frame);
+@@ -535,10 +574,23 @@
+ 		}
+ 		desc->info = 0;
+ 		desc->vendor = 0;
+-		dma_wmb();
+-		WRITE_ONCE(desc->ctrl, 0);
++		if (!bulk) {
++			dma_wmb();
++			WRITE_ONCE(desc->ctrl, 0);
++		}
+ 		q->head = (q->head + 1) % MT7915_NPU_DESC_NUM;
+ 		done++;
++		/* Count slots separately: invalid frames and partial packets
++		 * consume budget and need release even without an skb.
++		 */
++		if (bulk && ++consumed == KITE_RX_GROUP) {
++			kite_rx_release(q, qid, batch, consumed, staged);
++			consumed = staged = 0;
++		}
++	}
++	if (consumed) {
++		kite_rx_release(q, qid, batch, consumed, staged);
++		consumed = staged = 0;
+ 	}
+ 
+ 	/* A coalescing timer may poll an empty Kite ring. There is no

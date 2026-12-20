@@ -1,0 +1,263 @@
+--- a/npu_hostadpt.c
++++ b/npu_hostadpt.c
+@@ -74,10 +74,8 @@
+  * be reused before completion. Its payload ID stays pinned here. */
+ static u32 kite_source_id;
+ static u32 kite_pi_next;
+-void kite_pi_hold(u32 id)
+-{
+-	kite_source_id = id;
+-}
++static u16 kite_returns[KITE_PI_BUDGET];
++static u32 kite_nr;
+ 
+ static u8 kite_pi_active;
+ static struct {
+@@ -136,7 +134,10 @@
+ {
+ 	if (kite_done.desc) {
+ 		kite_publish_done();
+-		buf_mgr_host_return(kite_source_id);
++		if (kite_nr < KITE_PI_BUDGET)
++			kite_returns[kite_nr++] = kite_source_id;
++		else
++			buf_mgr_host_return(kite_source_id);
+ 	}
+ }
+ 
+@@ -178,7 +179,7 @@
+ 	if (!kite_pi_active)
+ 		return kite_wait_copy();
+ 
+-	/* Hide descriptor publication and ID recycling under the new DMA.
++	/* Hide descriptor publication and ID staging under the new DMA.
+ 	 * The caller installs the new metadata after we retire the old. */
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	kite_retire_done();
+@@ -217,17 +218,6 @@
+ 
+ 		if (ret)
+ 			return ret;
+-		if (kite_pi_active) {
+-			kite_done.info = info;
+-			kite_done.meta = (u32)wcid | ((amsdu & 0x1F) << 16) |
+-					 ((u32)(fwd_type & 0x3F) << 26);
+-			kite_done.ctrl = 1u | ((u32)orig_len << 1) |
+-					 ((u32)pkt_len << 15) | ((u32)(is_last & 1) << 29);
+-			kite_done.desc = d;
+-			if ((wifi_debug_flags & 4) && counter_base_tri)
+-				(*(u32 *)(counter_base_tri + 0x38))++;
+-			return 0;
+-		}
+ 	}
+ #else
+ 	bridge_dma_copy(3, buf_addr, d[3], dma_len);
+@@ -254,6 +244,49 @@
+ {
+ 	kite_pi_active = 1;
+ 	kite_pi_dirty = 0;
++}
++
++/* Whole-frame queue only. Decode two aligned SRAM words instead of
++ * marshalling nine arguments through the generic fragment path. */
++int kite_pi_submit(u32 id, const u32 *entry)
++{
++	u32 idx, base = hostadpt_rx_ring_base;
++	u32 sizes = entry[1], flags = entry[2];
++	u32 len = sizes >> 16, segment = flags & 0xffff;
++	volatile u32 *d;
++
++	if (host_copy_poisoned) {
++		NDBG_CNT(NC_KITE_HOST_DMA_POISON_DROP);
++		return -1;
++	}
++	if (!base || !hostadpt_tx_ring_ready || !segment ||
++	    segment > HOSTADPT_BUFFER_LEN || len != segment || len >= 0x4000)
++		return -1;
++	idx = kite_pi_dirty ? kite_pi_next : REG32(HOSTADPT_RX_DMA_IDX(1));
++	if (idx >= HOSTADPT_RING_SIZE)
++		return -1;
++	if ((wifi_debug_flags & 4) && counter_base_5g)
++		(*(u32 *)(counter_base_5g + 140))++;
++	d = (volatile u32 *)(base + idx * 24);
++	if ((*(volatile u8 *)(base + ((idx + 2) % HOSTADPT_RING_SIZE) * 24) & 1) ||
++	    (d[0] & 1))
++		return HOST_RING_BUSY;
++	/* Acquire the replacement DMA address only after ARM releases READY. */
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	if (kite_host_copy(wifi_pkt_dma(id), d[3], segment))
++		return -1;
++	kite_source_id = id;
++	kite_done.info = *((const u8 *)entry + 12);
++	kite_done.meta = (sizes & 0xffff) | (((flags >> 24) & 31) << 16) |
++			 (((flags >> 18) & 63) << 26);
++	kite_done.ctrl = 1u | (segment << 1) | (len << 15) |
++			 (((flags >> 17) & 1) << 29);
++	kite_done.desc = d;
++	kite_pi_next = (idx + 1) % HOSTADPT_RING_SIZE;
++	kite_pi_dirty = 1;
++	if ((wifi_debug_flags & 4) && counter_base_tri)
++		(*(u32 *)(counter_base_tri + 0x38))++;
++	return 0;
+ }
+ 
+ void kite_pi_end(void)
+@@ -263,6 +296,10 @@
+ 			kite_retire_done();
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		REG32(HOSTADPT_RX_DMA_IDX(1)) = kite_pi_next;
++		if (kite_nr) {
++			buf_mgr_host_return_batch(kite_returns, kite_nr);
++			kite_nr = 0;
++		}
+ 	}
+ 	kite_pi_active = 0;
+ 	kite_pi_dirty = 0;
+@@ -330,12 +367,7 @@
+ 		return 0;
+ 
+ 	} else if (band == 1) {
+-#if defined(AN7581) && defined(MT7916)
+-		if (kite_pi_active && kite_pi_dirty)
+-			idx = kite_pi_next;
+-		else
+-#endif
+-			idx = REG32(HOSTADPT_RX_DMA_IDX(1));
++		idx = REG32(HOSTADPT_RX_DMA_IDX(1));
+ 		ring_base = hostadpt_rx_ring_base;
+ 		if (!ring_base || idx >= HOSTADPT_RING_SIZE)
+ 			return -1;
+@@ -372,13 +404,6 @@
+ 				     amsdu, fwd_type, orig_len, is_last, info);
+ 		if (ret)
+ 			return ret;
+-#if defined(AN7581) && defined(MT7916)
+-		if (kite_pi_active) {
+-			kite_pi_next = (idx + 1) % HOSTADPT_RING_SIZE;
+-			kite_pi_dirty = 1;
+-			return 0;
+-		}
+-#endif
+ 		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 		idx++;
+ 		REG32(HOSTADPT_RX_DMA_IDX(1)) = (idx < HOSTADPT_RING_SIZE) ? idx : 0;
+--- a/npu_internal.h
++++ b/npu_internal.h
+@@ -284,6 +284,7 @@
+ void buf_mgr_free(u32 buf_id);
+ void buf_mgr_collect(void);
+ void buf_mgr_host_return(u32 id);
++void buf_mgr_host_return_batch(const u16 *ids, u32 count);
+ #endif
+ int wifi_mail_dispatch(u32 base, u32 cnt);
+ void wifi_bridge_loop(void);
+--- a/npu_tdma.c
++++ b/npu_tdma.c
+@@ -1024,6 +1024,38 @@
+ 		(*(u32 *)(counter_base_tri + 0x18))++;
+ }
+ 
++#if defined(AN7581) && defined(MT7916)
++/* Single producer. A stale consumer limit can only shorten this batch.
++ * Consumers cannot see any new ID until the final release. */
++void buf_mgr_host_return_batch(const u16 *ids, u32 count)
++{
++	u16 pos = buf_mgr_free_widx, limit = buf_mgr_alloc_widx;
++	u32 i, returned = 0;
++
++	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++	for (i = 0; i < count; i++) {
++		u16 id = ids[i];
++
++		if (id >= BUFID_POOL_ENTRIES || buf_mgr_state[id] != POOL_OWNED)
++			continue;
++		if (pos == limit) {
++			buf_mgr_state[id] = POOL_PENDING;
++			continue;
++		}
++		*(volatile u16 *)(buf_mgr_id_base + 2 * (u32)pos) = id;
++		buf_mgr_state[id] = POOL_FREE;
++		pos = pos + 1 == BUFID_POOL_ENTRIES ? 0 : pos + 1;
++		returned++;
++	}
++	if (returned) {
++		__asm__ __volatile__("fence iorw, iorw" ::: "memory");
++		buf_mgr_free_widx = pos;
++		if ((wifi_debug_flags & 4) && counter_base_tri)
++			(*(u32 *)(counter_base_tri + 0x18)) += returned;
++	}
++}
++#endif
++
+ /* Core 3 is the sole writer of the return cursor. Bound each pass so
+  * the other band, heartbeat and mailbox remain live even on overload.
+  */
+--- a/npu_wifi.h
++++ b/npu_wifi.h
+@@ -169,7 +169,8 @@
+ int wifi_pkt_queue_init(u32 band);
+ #if defined(AN7581) && defined(MT7916)
+ void kite_pi_begin(void);
+-void kite_pi_hold(u32 id);
++#define KITE_PI_BUDGET 8
++int kite_pi_submit(u32 id, const u32 *entry);
+ void kite_pi_end(void);
+ #endif
+ void pinode_drain(u32 band);
+--- a/npu_wifi_fwd.c
++++ b/npu_wifi_fwd.c
+@@ -274,7 +274,12 @@
+ 		wifi_cnt_inc(band == 1, 44);
+ 		buf_id_free(0, band, (u32)buf_id);
+ 	} else {
+-		ret = host_ring_submit(wifi_pkt_dma(buf_id),
++#if defined(AN7581) && defined(MT7916)
++		if (band == 1)
++			ret = kite_pi_submit((u32)buf_id, entry);
++		else
++#endif
++			ret = host_ring_submit(wifi_pkt_dma(buf_id),
+ 				       *(u16 *)((u32)entry + 6),
+ 				       band,
+ 				       *(u16 *)((u32)entry + 4),
+@@ -304,9 +309,7 @@
+ 		wifi_cnt_inc(band == 1, ret ? 108 : 48);
+ 		if (ret != HOST_RING_DMA_UNCERTAIN) {
+ #if defined(AN7581) && defined(MT7916) && !defined(HAS_BME)
+-			if (band == 1 && !ret)
+-				kite_pi_hold((u32)buf_id);
+-			else
++			if (band != 1 || ret)
+ 				buf_mgr_host_return((u32)buf_id);
+ #else
+ 			buf_id_free(0, band, (u32)buf_id);
+@@ -314,10 +317,13 @@
+ 		}
+ 	}
+ 
++	/* Producers rewrite all fields before setting READY. */
++#if !defined(AN7581) || !defined(MT7916)
+ 	entry[0] = (u32)-1;
+ 	entry[1] = 0;
+ 	*(u16 *)((u32)entry + 8) = 0;
+ 	*(u8 *)((u32)entry + 11) = 0;
++#endif
+ 	__asm__ __volatile__("fence iorw, iorw" ::: "memory");
+ 	*(volatile u8 *)((u32)entry + 10) = 0;
+ 
+@@ -341,13 +347,13 @@
+ 		u32 n;
+ 
+ 		kite_pi_begin();
+-		for (n = 0; n < 8 && rxd_5g_init_done &&
++		for (n = 0; n < KITE_PI_BUDGET && rxd_5g_init_done &&
+ 		     hostadpt_tx_ring_ready && !(wifi_debug_flags & 2); n++)
+ 			if (!pinode_drain_one(1))
+ 				break;
+ 		/* Publish the completed prefix even after BUSY or DMA failure. */
+ 		kite_pi_end();
+-		if (n == 8)
++		if (n == KITE_PI_BUDGET)
+ 			NDBG_CNT(NC_KITE_PI_BATCH_5G);
+ 		return;
+ 	}
