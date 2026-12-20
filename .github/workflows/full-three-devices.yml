@@ -1,8 +1,15 @@
 name: Full HG5585F CT-CU and ZN515
-run-name: Full HG5585F CT-CU and ZN515
+run-name: Full HG5585F CT-CU and ZN515 / ${{ inputs.npu }}
 
 on:
   workflow_dispatch:
+    inputs:
+      npu:
+        description: "NPU for HG5585F CT, CU and ZN515 (ClankerNPU experimental on ZN515)"
+        type: choice
+        required: true
+        default: 98K
+        options: [ClankerNPU, 98K]
 
 permissions:
   contents: read
@@ -13,7 +20,10 @@ concurrency:
 
 jobs:
   build:
-    name: Full three devices
+    name: Full three devices / ${{ inputs.npu }}
+    env:
+      NPU: ${{ inputs.npu }}
+      DEVICES: fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -38,7 +48,7 @@ jobs:
             libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools \
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
-            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+            u-boot-tools uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
 
       - name: Cache downloads
         uses: actions/cache@v4
@@ -121,7 +131,9 @@ jobs:
           import re
           from pathlib import Path
           p = Path('.config')
-          devices = ('fiberhome_hg5585f-ct', 'fiberhome_hg5585f-cu', 'znxt_zn515xg-d')
+          import os
+          devices = os.environ['DEVICES'].split()
+          vendor = os.environ['NPU'] == '98K'
           required = '''
           luci-app-ttyd ttyd luci-app-commands luci-app-openclash
           luci-app-adguardhome adguardhome luci-app-homeproxy sing-box
@@ -149,9 +161,10 @@ jobs:
           '''.split()
           settings = {'CONFIG_ALL_KMODS':'y', 'CONFIG_TARGET_ALL_PROFILES':'n',
                       'CONFIG_TARGET_MULTI_PROFILE':'y', 'CONFIG_TARGET_PER_DEVICE_ROOTFS':'y',
-                      'CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD':'y',
-                      'CONFIG_AIROHA_MT7916_PIPELINE_ORDER':'y',
-                      'CONFIG_AIROHA_MT7916_TDMA_ENQUEUE_LOCK':'y'}
+                      'CONFIG_AIROHA_MT7916_NPU_VENDOR_98K':'y' if vendor else 'n',
+                      'CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23':'n' if vendor else 'y'}
+          for guard in ('TDMA_LENGTH_GUARD','PIPELINE_ORDER','TDMA_ENQUEUE_LOCK'):
+              settings['CONFIG_AIROHA_MT7916_'+guard] = 'y' if vendor else 'n'
           settings.update({'CONFIG_PACKAGE_'+x:'y' for x in required})
           for d in devices:
               settings['CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'+d] = 'y'
@@ -178,8 +191,19 @@ jobs:
           for p in $(cat required-packages.txt); do
             grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; exit 1; }
           done
-          for guard in AIROHA_MT7916_TDMA_LENGTH_GUARD AIROHA_MT7916_PIPELINE_ORDER AIROHA_MT7916_TDMA_ENQUEUE_LOCK; do
-            grep -Fxq "CONFIG_${guard}=y" .config || { echo "::error::98K firmware guard disabled: $guard"; exit 1; }
+          case "$NPU" in
+            ClankerNPU) selected=NPU_SIRHEROBRINE23; excluded=NPU_VENDOR_98K ;;
+            98K) selected=NPU_VENDOR_98K; excluded=NPU_SIRHEROBRINE23 ;;
+            *) exit 1 ;;
+          esac
+          grep -Fxq "CONFIG_AIROHA_MT7916_${selected}=y" .config
+          if grep -Fxq "CONFIG_AIROHA_MT7916_${excluded}=y" .config; then exit 1; fi
+          for guard in TDMA_LENGTH_GUARD PIPELINE_ORDER TDMA_ENQUEUE_LOCK; do
+            if grep -Fxq "CONFIG_AIROHA_MT7916_${guard}=y" .config; then
+              test "$NPU" = 98K
+            else
+              test "$NPU" = ClankerNPU
+            fi
           done
           for p in fitblk fit-check-sign; do
             grep -Eq "^CONFIG_PACKAGE_${p}=[ym]$" .config || { echo "::error::Missing FIT dependency: $p"; exit 1; }
@@ -189,12 +213,22 @@ jobs:
           grep -Fxq 'CONFIG_BUSYBOX_CONFIG_DEVMEM=y' .config
           grep -Fxq 'CONFIG_BUSYBOX_CONFIG_CROND=y' .config
           grep -Fxq 'CONFIG_BUSYBOX_CONFIG_CRONTAB=y' .config
-          for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
+          for d in $DEVICES; do
             grep -Fxq "CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${d}=y" .config
           done
-          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y$' .config)" -eq 3
+          test "$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y$' .config)" -eq "$(wc -w <<< "$DEVICES")"
           grep '^CONFIG_PACKAGE_kmod-.*=[ym]$' .config > selected-kmods.txt
           wc -l selected-kmods.txt
+
+      - name: Prepare ClankerNPU
+        if: env.NPU == 'ClankerNPU'
+        run: |
+          sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf
+          # Apply only to this checkout. All three ZN515 FIT profiles share this include.
+          board=target/linux/airoha/dts/an7581-znxt-zn515xg-d.dtsi
+          grep -Fxq '#include "an7581-npu-mt7916-wlan.dtsi"' "$board"
+          printf '\n#include "an7581-fiberhome-hg5585f-kite.dtsi"\n' >> "$board"
+          bash scripts/build-sirherobrine23-npu.sh
 
       - name: Download sources
         run: make download -j"$(nproc)"
@@ -223,6 +257,37 @@ jobs:
           echo "=== Package selection / dependency errors ==="
           grep -rniE --include='*.txt' 'no such package|unable to select|cannot satisfy|unsatisfied|conflict' logs/ | head -n 30 || true
 
+      - name: Verify NPU mode in every sysupgrade FIT configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for board in $DEVICES; do
+            fit=(bin/targets/airoha/an7581/*-"$board"-*sysupgrade.itb)
+            [[ ${#fit[@]} == 1 && -s "${fit[0]}" ]]
+            configs=$(fdtget -l "${fit[0]}" /configurations)
+            test -n "$configs"
+            if [[ "$board" == znxt_zn515xg-d ]]; then
+              grep -Fxq mem8192 <<< "$configs"
+              grep -Fxq mem16384 <<< "$configs"
+            fi
+            for cfg in $configs; do
+              ref=$(fdtget -t s "${fit[0]}" "/configurations/$cfg" fdt)
+              idx=$(fdtget -l "${fit[0]}" /images | awk -v ref="$ref" '$1==ref {print NR-1}')
+              test -n "$idx"
+              rm -f embedded.dtb
+              dumpimage -T flat_dt -p "$idx" -o embedded.dtb "${fit[0]}"
+              props=$(fdtget -p embedded.dtb /soc/npu@1e900000)
+              if [[ "$NPU" == ClankerNPU ]]; then
+                grep -Fxq airoha,npu-mt7916-kite <<< "$props"
+                if grep -Fxq airoha,npu-mt7916-rx <<< "$props"; then exit 1; fi
+                [[ $(fdtget -t x embedded.dtb /reserved-memory/npu-pkt@93800000 reg) == '0 93800000 0 1800000' ]]
+              else
+                grep -Fxq airoha,npu-mt7916-rx <<< "$props"
+                if grep -Fxq airoha,npu-mt7916-kite <<< "$props"; then exit 1; fi
+              fi
+            done
+          done
+
       - name: Validate and organize firmware
         run: |
           set -euo pipefail
@@ -230,7 +295,7 @@ jobs:
           cp .config release/metadata/build.config
           cp selected-kmods.txt required-packages.txt airoha-npu-revision.txt source-revisions.txt release/metadata/
           target=bin/targets/airoha/an7581
-          for d in fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d; do
+          for d in $DEVICES; do
             dest="release/$d"
             mkdir -p "$dest"
             find "$target" -maxdepth 1 -type f -name "*$d*" -exec cp -t "$dest" {} +
@@ -265,7 +330,7 @@ jobs:
       - name: Upload HG5585F CT
         uses: actions/upload-artifact@v4
         with:
-          name: HG5585F-CT-Full
+          name: HG5585F-CT-Full-${{ inputs.npu }}
           path: release/fiberhome_hg5585f-ct/
           if-no-files-found: error
           retention-days: 7
@@ -273,7 +338,7 @@ jobs:
       - name: Upload HG5585F CU
         uses: actions/upload-artifact@v4
         with:
-          name: HG5585F-CU-Full
+          name: HG5585F-CU-Full-${{ inputs.npu }}
           path: release/fiberhome_hg5585f-cu/
           if-no-files-found: error
           retention-days: 7
@@ -281,7 +346,7 @@ jobs:
       - name: Upload ZN515
         uses: actions/upload-artifact@v4
         with:
-          name: ZN515XG-D-Full
+          name: ZN515XG-D-Full-${{ inputs.npu }}
           path: release/znxt_zn515xg-d/
           if-no-files-found: error
           retention-days: 7
@@ -289,7 +354,7 @@ jobs:
       - name: Upload APK repository
         uses: actions/upload-artifact@v4
         with:
-          name: AN7581-APK-repository
+          name: AN7581-APK-repository-${{ inputs.npu }}
           path: release/packages/ponwrt-apk-repository.tar.zst
           compression-level: 0
           if-no-files-found: error
@@ -298,7 +363,7 @@ jobs:
       - name: Upload kmods
         uses: actions/upload-artifact@v4
         with:
-          name: AN7581-kmods
+          name: AN7581-kmods-${{ inputs.npu }}
           path: release/packages/ponwrt-kmods.tar.zst
           compression-level: 0
           if-no-files-found: error
@@ -307,7 +372,7 @@ jobs:
       - name: Upload build metadata
         uses: actions/upload-artifact@v4
         with:
-          name: AN7581-build-metadata
+          name: AN7581-build-metadata-${{ inputs.npu }}
           path: |
             release/metadata/
             release/packages/sha256sums
@@ -318,7 +383,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: three-device-build-diagnostics
+          name: three-device-build-diagnostics-${{ inputs.npu }}
           path: |
             build.log
             resolved-build.config

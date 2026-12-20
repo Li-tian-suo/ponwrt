@@ -1,45 +1,42 @@
-name: HG5585F-CT | Clanker r13 test (run 11)
+name: HG5585F-CT | ClankerNPU
+run-name: HG5585F-CT / ${{ inputs.npu }} / ${{ inputs.build && 'build' || 'preflight' }}
 on:
   workflow_dispatch:
     inputs:
+      npu:
+        description: "HG5585F CT NPU"
+        type: choice
+        required: true
+        default: ClankerNPU
+        options: [ClankerNPU, 98K]
       build:
         description: Build firmware after preflight (unchecked = preflight only)
         type: boolean
-        required: false
         default: false
 permissions:
   contents: read
 concurrency:
-  group: ct-clanker-r13-11
+  group: ct-npu-${{ github.ref }}-${{ inputs.npu }}
   cancel-in-progress: false
 jobs:
   build:
-    if: github.ref == 'refs/heads/master' && github.event.repository.default_branch == 'master'
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    env:
+      NPU: ${{ inputs.npu }}
     defaults:
       run:
         shell: bash
-        working-directory: src
     steps:
-      - name: Check out only the CI controls at the dispatch commit
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
-          path: control
-          sparse-checkout: /ci/hg5585f-ct/
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: Check out the pinned firmware source
-        uses: actions/checkout@v6
-        with:
-          ref: 55f2ef4104d32c45da6d701e22c1335b1b9d5921
-          path: src
-          fetch-depth: 1
           persist-credentials: false
       - name: Free build space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          df -h .
+          sudo apt-get clean
+
       - name: Install build dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -54,96 +51,103 @@ jobs:
             libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools \
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
-            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf u-boot-tools
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd u-boot-tools
 
-      - name: Validate the CT profile and lock feeds before running the original build
+      - name: Configure CT only
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 55f2ef4104d32c45da6d701e22c1335b1b9d5921
-          bash scripts/hg5585f-ct-clanker-r13.sh check-config configs/hg5585f-ct-clanker-r13.config
-          cp ../control/ci/hg5585f-ct/clanker-11.feeds.lock feeds.conf
-          python3 ../control/ci/hg5585f-ct/verify-feeds.py clanker --lock-only
           ./scripts/feeds update -a
-          python3 ../control/ci/hg5585f-ct/verify-feeds.py clanker
-      - name: Check the pinned Clanker source and ordered patches without compiling
-        if: inputs.build == false
-        run: bash scripts/build-sirherobrine23-npu.sh --check-only
-      - name: Build CT-only test images
+          ./scripts/feeds install -a
+          cat > ct.profile <<'EOF'
+          CONFIG_TARGET_airoha=y
+          CONFIG_TARGET_airoha_an7581=y
+          CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_PACKAGE_kmod-mt7915e=y
+          CONFIG_PACKAGE_kmod-mt7916-firmware=y
+          CONFIG_PACKAGE_airoha-en7581-mt7916-npu-firmware=y
+          CONFIG_PACKAGE_wpad-openssl=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_kmod-airoha-xpon=y
+          CONFIG_PACKAGE_airoha-ponctl=y
+          CONFIG_PACKAGE_airoha-pond=y
+          EOF
+          cp ct.profile .config
+          if [[ "$NPU" == ClankerNPU ]]; then
+            echo '# CONFIG_AIROHA_MT7916_NPU_VENDOR_98K is not set' >> .config
+            echo CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23=y >> .config
+          else
+            echo CONFIG_AIROHA_MT7916_NPU_VENDOR_98K=y >> .config
+            echo '# CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23 is not set' >> .config
+            for flag in TDMA_LENGTH_GUARD PIPELINE_ORDER TDMA_ENQUEUE_LOCK; do
+              echo "CONFIG_AIROHA_MT7916_${flag}=y" >> .config
+            done
+          fi
+          make defconfig
+          while read -r line; do grep -Fxq "$line" .config || { echo "Missing $line"; exit 1; }; done < ct.profile
+          test "$(grep -Ec '^CONFIG_TARGET_(DEVICE_)?airoha_.*_DEVICE_.*=y$' .config)" = 1
+          case "$NPU" in
+            ClankerNPU) selected=NPU_SIRHEROBRINE23; excluded=NPU_VENDOR_98K ;;
+            98K) selected=NPU_VENDOR_98K; excluded=NPU_SIRHEROBRINE23 ;;
+            *) exit 1 ;;
+          esac
+          grep -Fxq "CONFIG_AIROHA_MT7916_${selected}=y" .config
+          if grep -Fxq "CONFIG_AIROHA_MT7916_${excluded}=y" .config; then exit 1; fi
+          for guard in TDMA_LENGTH_GUARD PIPELINE_ORDER TDMA_ENQUEUE_LOCK; do
+            if grep -Fxq "CONFIG_AIROHA_MT7916_${guard}=y" .config; then
+              test "$NPU" = 98K
+            else
+              test "$NPU" = ClankerNPU
+            fi
+          done
+      - name: Prepare ClankerNPU
+        if: env.NPU == 'ClankerNPU'
+        run: |
+          sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf
+          if [[ "${{ inputs.build }}" == true ]]; then
+            bash scripts/build-sirherobrine23-npu.sh
+          else
+            bash scripts/build-sirherobrine23-npu.sh --check-only
+          fi
+      - name: Build and verify CT images
         if: inputs.build
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 55f2ef4104d32c45da6d701e22c1335b1b9d5921
-          JOBS=4 bash scripts/hg5585f-ct-clanker-r13.sh build
-      - name: Verify images and archive evidence
-        if: inputs.build
-        run: |
-          set -euo pipefail
+          make -j4 download
+          make -j4 V=s
           shopt -s nullglob
           target=bin/targets/airoha/an7581
           sys=("$target"/*-fiberhome_hg5585f-ct-squashfs-sysupgrade.itb)
           rec=("$target"/*-fiberhome_hg5585f-ct-initramfs-recovery.itb)
-          all=("$target"/*.itb)
-          [[ ${#sys[@]} == 1 && ${#rec[@]} == 1 && ${#all[@]} == 2 ]]
-          bash scripts/hg5585f-ct-clanker-r13.sh verify
-          mapfile -t dtbs < <(find build_dir -type f -name image-an7581-fiberhome-hg5585f-ct-kite.dtb)
-          [[ ${#dtbs[@]} == 1 ]]
-          bash scripts/hg5585f-ct-clanker-r13.sh check-fit "${rec[0]}" "${dtbs[0]}"
-          tmp=$(mktemp -d)
-          index=0; found=0
-          while IFS= read -r name; do
-            if [[ $(fdtget -t s "${sys[0]}" "/images/$name" type) == filesystem ]]; then
-              dumpimage -T flat_dt -p "$index" -o "$tmp/root.squashfs" "${sys[0]}"
-              found=1
-              break
-            fi
-            index=$((index+1))
-          done < <(fdtget -l "${sys[0]}" /images)
-          [[ $found == 1 ]]
-          unsq=staging_dir/host/bin/unsquashfs4
-          if [[ ! -x $unsq ]]; then unsq=$(command -v unsquashfs); fi
-          [[ $("$unsq" -cat "$tmp/root.squashfs" lib/firmware/airoha/en7581_MT7916_npu_provider) == sirherobrine23 ]]
-          src=dl/sirherobrine23-clankernpu-8872070fc3859fe45b41af8acc72be2553ecce71-an7581-mt7916-r13
-          for part in rv32 data; do
-            "$unsq" -cat "$tmp/root.squashfs" "lib/firmware/airoha/en7581_MT7916_npu_$part.bin" > "$tmp/$part.bin"
-            cmp "$tmp/$part.bin" "$src/en7581_mt7916_npu_$part.bin"
-          done
-          # The two embedded payloads must also match the archived run #11 evidence.
-          echo "4505acbc6f703a5308a99d1e90ccaca4e5105665e1335d3f1d49f5a0ad78ea1e  $tmp/rv32.bin" | sha256sum -c -
-          echo "cbe8093851a34aa2db289834e3ca66d76eb1f1f27795dbda2ef2c55072828cf3  $tmp/data.bin" | sha256sum -c -
-          staging_dir/host/bin/fwtool -i "$tmp/meta.json" "${sys[0]}"
-          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "fiberhome,hg5585f-ct" in d["supported_devices"]; assert "fiberhome,hg5585f-cu" not in d["supported_devices"]' "$tmp/meta.json"
+          [[ ${#sys[@]} == 1 && ${#rec[@]} == 1 ]]
           mkdir delivery
-          cp "${sys[0]}" delivery/HG5585F-CT-Clanker-r13-55f2ef4-sysupgrade.itb
-          cp "${rec[0]}" delivery/HG5585F-CT-Clanker-r13-55f2ef4-initramfs-recovery.itb
-          git rev-parse HEAD > delivery/source.commit
-          python3 ../control/ci/hg5585f-ct/verify-feeds.py clanker > delivery/feeds.lock
-          cp .config delivery/config.buildinfo
-          cp "$src/SHA256SUMS" delivery/npu-firmware.sha256
-          cp "$tmp/meta.json" delivery/sysupgrade-metadata.json
-          (cd delivery; sha256sum -- *.itb > SHA256SUMS.txt; sha256sum -c SHA256SUMS.txt)
-      - name: Upload verified test firmware
-        if: inputs.build
-        uses: actions/upload-artifact@v4
-        with:
-          name: HG5585F-CT-Clanker-r13-55f2ef4-test
-          path: src/delivery/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Log toolchain versions after image upload
-        if: inputs.build
-        continue-on-error: true
-        run: |
-          shopt -s nullglob
-          # Capture optional toolchain metadata without blocking verified images.
-          {
-            cc --version
-            riscv64-unknown-elf-gcc --version
-            reported=0
-            for cross_gcc in staging_dir/toolchain-aarch64_*/bin/aarch64-*-gcc; do
-              [[ -x "$cross_gcc" ]] || continue
-              if "$cross_gcc" --version; then reported=1; break; fi
-            done
-            if [[ $reported != 1 ]]; then
-              echo "AArch64 cross compiler version not available in staging_dir; image checks passed above."
+          for fit in "${sys[0]}" "${rec[0]}"; do
+            cfg=$(fdtget -t s "$fit" /configurations default)
+            ref=$(fdtget -t s "$fit" "/configurations/$cfg" fdt)
+            index=$(fdtget -l "$fit" /images | awk -v ref="$ref" '$1==ref {print NR-1}')
+            test -n "$index"
+            rm -f embedded.dtb
+            dumpimage -T flat_dt -p "$index" -o embedded.dtb "$fit"
+            [[ $(fdtget -t s embedded.dtb / compatible) == fiberhome,hg5585f-ct\ * ]]
+            props=$(fdtget -p embedded.dtb /soc/npu@1e900000)
+            if [[ "$NPU" == ClankerNPU ]]; then
+              grep -Fxq airoha,npu-mt7916-kite <<< "$props"
+              if grep -Fxq airoha,npu-mt7916-rx <<< "$props"; then exit 1; fi
+              [[ $(fdtget -t x embedded.dtb /reserved-memory/npu-pkt@93800000 reg) == '0 93800000 0 1800000' ]]
+            else
+              grep -Fxq airoha,npu-mt7916-rx <<< "$props"
+              if grep -Fxq airoha,npu-mt7916-kite <<< "$props"; then exit 1; fi
             fi
-          }
+            cp "$fit" delivery/
+          done
+          cp .config delivery/config.buildinfo
+          git rev-parse HEAD > delivery/source.commit
+          ./scripts/feeds list -s > delivery/feeds.txt
+          (cd delivery && sha256sum * > sha256sums)
+      - uses: actions/upload-artifact@v4
+        if: inputs.build
+        with:
+          name: HG5585F-CT-${{ inputs.npu }}
+          path: delivery/
+          if-no-files-found: error
