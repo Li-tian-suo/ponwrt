@@ -1,0 +1,255 @@
+name: HG5585F-CT | Zhaodie buyer full (run 9)
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build firmware after preflight (unchecked = preflight only)
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ct-zhaodie-buyer-9
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master' && github.event.repository.default_branch == 'master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: src
+    steps:
+      - name: Check out only the CI controls at the dispatch commit
+        uses: actions/checkout@v6
+        with:
+          path: control
+          sparse-checkout: /ci/hg5585f-ct/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check out the pinned firmware source
+        uses: actions/checkout@v6
+        with:
+          ref: b65715754c1b58782f5d672073d17aadecd96d0b
+          path: src
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Restore the buyer commits from the retained original, not a retired ref
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = b65715754c1b58782f5d672073d17aadecd96d0b
+          bundle=../control/ci/hg5585f-ct/zhaodie-9.bundle
+          echo "a37440fbffd07d914af32bfcec9dd8d37eb99691790b72e1de8ea18b0093e0c3  $bundle" | sha256sum -c -
+          git bundle verify "$bundle"
+          git fetch --no-tags "$bundle" refs/remotes/origin/zhaodie/full
+          test "$(git rev-parse FETCH_HEAD)" = a8461accba9d4bb442337f4c0c4afbdf4586e335
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = a8461accba9d4bb442337f4c0c4afbdf4586e335
+      - name: Check Enceka baseline
+        run: |
+          set -euo pipefail
+          mkdir -p build-report
+          git merge-base --is-ancestor b65715754c1b58782f5d672073d17aadecd96d0b HEAD
+          git diff --exit-code b65715754c1b58782f5d672073d17aadecd96d0b HEAD -- target package include toolchain tools feeds.conf.default
+          git rev-parse HEAD > build-report/source.sha
+          # The original full-history build reports r43306-a8461accba in its FIT.
+          # In this shallow, detached replay, getver.sh would otherwise report r0.
+          test ! -e version
+          echo r43306-a8461accba > version
+          test "$(bash scripts/getver.sh)" = r43306-a8461accba
+          cp version build-report/source.version
+          test -f target/linux/airoha/dts/an7581-fiberhome-hg5585f-ct.dts
+          python3 -m py_compile scripts/zhaodie-build-check.py scripts/zhaodie-kmod-preflight.py
+      - name: Free disk space and install prerequisites
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools python3-setuptools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          df -h
+      - name: Restore downloads
+        if: inputs.build
+        id: dl-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: src/dl
+          key: zhaodie-ct-dl-${{ hashFiles('src/ci/zhaodie/feeds.lock', 'src/configs/zhaodie-full.config') }}
+          restore-keys: zhaodie-ct-dl-
+      - name: Install feeds and pinned applications
+        run: |
+          set -euo pipefail
+          cp ci/zhaodie/feeds.lock feeds.conf
+          python3 ../control/ci/hg5585f-ct/verify-feeds.py buyer --lock-only
+          ./scripts/feeds update -a 2>&1 | tee build-report/feed-update.log
+          python3 ../control/ci/hg5585f-ct/verify-feeds.py buyer
+          # Apply only known feed fixes; do not modify the Enceka driver tree.
+          test "$(git -C feeds/packages rev-parse HEAD)" = aac448d2694378962936c3f2b5cb5b45b68f489f
+          patch -d feeds/packages -p1 --batch --forward < ci/zhaodie/001-pfring-cross-config.patch
+          mkdir -p feeds/packages/libs/libpfring/patches
+          cp ci/zhaodie/002-pfring-sockaddr-618.patch feeds/packages/libs/libpfring/patches/999-ponwrt-sockaddr-618.patch
+          # Install preferred feeds first. feeds install -f does not replace an
+          # already installed non-core source package from another feed.
+          {
+            ./scripts/feeds install -a -p pwdeps
+            ./scripts/feeds install -p passwall luci-app-passwall
+            ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
+            ./scripts/feeds install -p openclash luci-app-openclash
+            ./scripts/feeds install -a
+          } 2>&1 | tee build-report/feed-install.log
+          test -f package/feeds/passwall/luci-app-passwall/Makefile
+          test ! -e package/feeds/luci/luci-app-passwall
+          test -f package/feeds/istore/luci-app-store/Makefile
+          test -f package/feeds/openclash/luci-app-openclash/Makefile
+          grep -F 'Nftables_Transparent_Proxy' package/feeds/passwall/luci-app-passwall/Makefile
+          readlink -f package/feeds/passwall/luci-app-passwall > build-report/passwall-source.txt
+          # The optional Qt5 GUI choice causes a recursive Kconfig dependency on this tree.
+          # Remove only this non-required package link, retain other video/kernel packages.
+          rm -f package/feeds/video/qt5base
+          ./scripts/feeds list -s -f > build-report/feeds.lock
+      - name: Preflight CT configuration and package dependencies
+        run: |
+          set -euo pipefail
+          python3 scripts/zhaodie-build-check.py configure
+          make defconfig 2>&1 | tee build-report/defconfig.log
+          cp .config build-report/config.resolved
+          if grep -q 'recursive dependency detected' build-report/defconfig.log; then
+            echo 'Kconfig recursion: stop before downloads/toolchain'; exit 1
+          fi
+          if [ -f tmp/.config-package.in ]; then
+            grep -A 25 -E '^[[:space:]]*config[[:space:]]+PACKAGE_(luci-app-store|luci-app-passwall|kmod-usb-printer|kmod-usb-hid|luci-lib-taskd|taskd|printer-support|input-support|tar|xz|libacl|libattr|libzstd|bzip2)' tmp/.config-package.in > build-report/package-symbols.txt || true
+          fi
+          ./scripts/diffconfig.sh > build-report/config.diff
+          python3 scripts/zhaodie-build-check.py check-config
+          python3 scripts/zhaodie-kmod-preflight.py
+      - name: Download and check sources
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          make download -j8 V=s 2>&1 | tee build-report/download.log
+      - name: Save verified downloads before compile
+        if: inputs.build && steps.dl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src/dl
+          key: ${{ steps.dl-cache.outputs.cache-primary-key }}
+      - name: Preflight host tools and toolchain
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          { make -j"$(nproc)" tools/install V=s; make -j"$(nproc)" toolchain/install V=s; } 2>&1 | tee build-report/toolchain.log
+      - name: Preflight real kernel and wireless patches
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          {
+            make -j1 target/linux/prepare V=s
+            make -j1 package/kernel/mac80211/prepare V=s
+            make -j1 package/kernel/mt76/prepare V=s
+          } 2>&1 | tee build-report/patch-preflight.log
+          echo PATCH_PREPARE_PASS > build-report/patch-preflight.result
+      - name: Preflight kernel and MT7916 compilation
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          {
+            make -j"$(nproc)" target/linux/compile V=s
+            make -j"$(nproc)" package/kernel/mac80211/compile V=s
+            make -j"$(nproc)" package/kernel/mt76/compile V=s
+          } 2>&1 | tee build-report/wireless-preflight.log
+          find build_dir -type f -name mt7915e.ko -size +0c -print > build-report/mt7915-module.txt
+          test -s build-report/mt7915-module.txt
+          echo WIRELESS_COMPILE_PASS > build-report/wireless-preflight.result
+      - name: Preflight known PF_RING ABI failure
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" package/feeds/packages/libpfring/compile V=s 2>&1 | tee build-report/pfring-preflight.log
+          find build_dir -type f -name pf_ring.ko -size +0c -print > build-report/pfring-module.txt
+          test -s build-report/pfring-module.txt
+      - name: Preflight compile every selected kmod source
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          mapfile -t targets < build-report/kmod-compile-targets.txt
+          test "${#targets[@]}" -gt 1
+          make -j"$(nproc)" "${targets[@]}" V=s 2>&1 | tee build-report/kmod-preflight.log
+          echo KMOD_COMPILE_PASS > build-report/kmod-preflight.result
+      - name: Build remaining userspace packages
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          test -s build-report/kmod-preflight.result
+          make -j"$(nproc)" package/compile V=s 2>&1 | tee build-report/userspace-preflight.log
+      - name: Assemble CT firmware and package indexes
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          test -s build-report/wireless-preflight.result
+          test -s build-report/kmod-preflight.result
+          make -j"$(nproc)" V=s 2>&1 | tee build-report/build.log
+      - name: Check firmware manifest and kmod outputs
+        if: inputs.build
+        run: |
+          python3 scripts/zhaodie-build-check.py check-output
+          df -h
+      - name: Stage directly flashable CT firmware
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          mkdir -p release/firmware release/packages
+          shopt -s nullglob
+          images=(bin/targets/airoha/an7581/*fiberhome_hg5585f-ct*sysupgrade.itb)
+          test "${#images[@]}" -gt 0
+          for image in "${images[@]}"; do
+            test -s "$image"
+            cp "$image" release/firmware/
+            cp "${image%.itb}.manifest" release/firmware/
+          done
+          (cd release/firmware && sha256sum -- *.itb *.manifest > SHA256SUMS)
+      - name: Upload directly flashable CT firmware
+        if: inputs.build
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhaodie-hg5585f-ct-FLASH-ITB
+          path: src/release/firmware/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+      - name: Package matching offline feeds
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          tar --zstd -cf release/packages/zhaodie-hg5585f-ct-target.tar.zst -C bin/targets/airoha an7581
+          tar --zstd -cf release/packages/zhaodie-aarch64-packages.tar.zst -C bin/packages aarch64_cortex-a53
+          (cd release/packages && sha256sum -- *.tar.zst > SHA256SUMS)
+      - name: Upload offline packages separately
+        if: inputs.build
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhaodie-hg5585f-ct-OFFLINE-PACKAGES
+          path: src/release/packages/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload configuration and failure logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhaodie-build-report
+          path: src/build-report/
+          if-no-files-found: warn
+          retention-days: 14
