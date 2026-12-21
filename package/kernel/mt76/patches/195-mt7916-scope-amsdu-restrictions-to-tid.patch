@@ -1,0 +1,60 @@
+mt7916: honor per-TID A-MSDU restrictions across TX BA changes
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -148,6 +148,7 @@
+ struct mt7915_sta {
+ 	struct mt76_wcid wcid; /* must be first */
+ 	bool npu_authorized;
++	u8 tx_amsdu_blocked;
+ 	u64 intra_gen;
+ 
+ 	struct mt7915_vif *vif;
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -774,11 +774,23 @@
+ 		return -ESHUTDOWN;
+ 
+ 	mt76_worker_disable(&dev->mt76.tx_worker);
+-	if (enable && !params->amsdu)
+-		msta->wcid.amsdu = false;
++	/* ADDBA permission is per TID. Block before programming the MCU;
++	 * a failed update must not relax a previous restriction.
++	 */
++	if (enable && !params->amsdu) {
++		if (is_mt7916(&dev->mt76) && params->tid < 8)
++			WRITE_ONCE(msta->tx_amsdu_blocked,
++				   msta->tx_amsdu_blocked | BIT(params->tid));
++		else
++			msta->wcid.amsdu = false;
++	}
+ 	ret = mt76_connac_mcu_sta_ba(&dev->mt76, &mvif->mt76, params,
+ 				     MCU_EXT_CMD(STA_REC_UPDATE),
+ 				     enable, true);
++	if (!ret && is_mt7916(&dev->mt76) && params->tid < 8 &&
++	    (!enable || params->amsdu))
++		WRITE_ONCE(msta->tx_amsdu_blocked,
++			   msta->tx_amsdu_blocked & ~BIT(params->tid));
+ 	mt76_worker_enable(&dev->mt76.tx_worker);
+ 
+ 	return ret;
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -750,6 +750,18 @@
+ 
+ 	mt76_connac2_mac_write_txwi(dev, txwi, skb, wcid, key, pid, qid, changed);
+ 
++	/* Use the encoded TID for both Ethernet and native Wi-Fi frames.
++	 * Never override a disabled HW_AMSDU bit (e.g. status requests).
++	 */
++	if (is_mt7916(dev) && wcid->sta) {
++		struct mt7915_sta *msta = container_of(wcid, struct mt7915_sta, wcid);
++		u8 blocked = READ_ONCE(msta->tx_amsdu_blocked);
++
++		if (unlikely(blocked) &&
++		    (blocked & BIT(le32_get_bits(txwi[1], MT_TXD1_TID))))
++			txwi[7] &= ~cpu_to_le32(MT_TXD7_HW_AMSDU);
++	}
++
+ 	if (mt76_testmode_enabled(mphy))
+ 		mt7915_mac_write_txwi_tm(mphy->priv, txwi, skb);
+ }
