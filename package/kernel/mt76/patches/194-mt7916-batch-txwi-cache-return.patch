@@ -1,0 +1,123 @@
+mt76: amortize TXWI cache locking across MT7916 v3 completion pairs
+--- a/mt76_connac.h
++++ b/mt76_connac.h
+@@ -547,6 +547,10 @@
+ 				  struct ieee80211_supported_band *sband,
+ 				  __le32 *rxv, u8 *mode);
+ void mt76_connac2_tx_check_aggr(struct ieee80211_sta *sta, __le32 *txwi);
++void mt76_connac2_txwi_recycle(struct mt76_dev *dev, struct mt76_txwi_cache *t,
++			       struct ieee80211_sta *sta,
++			       struct list_head *free_list,
++			       struct list_head *recycle);
+ void mt76_connac2_txwi_free(struct mt76_dev *dev, struct mt76_txwi_cache *t,
+ 			    struct ieee80211_sta *sta,
+ 			    struct list_head *free_list);
+--- a/mt76_connac_mac.c
++++ b/mt76_connac_mac.c
+@@ -1177,9 +1177,10 @@
+ }
+ EXPORT_SYMBOL_GPL(mt76_connac2_tx_check_aggr);
+ 
+-void mt76_connac2_txwi_free(struct mt76_dev *dev, struct mt76_txwi_cache *t,
+-			    struct ieee80211_sta *sta,
+-			    struct list_head *free_list)
++void mt76_connac2_txwi_recycle(struct mt76_dev *dev, struct mt76_txwi_cache *t,
++			       struct ieee80211_sta *sta,
++			       struct list_head *free_list,
++			       struct list_head *recycle)
+ {
+ 	struct mt76_wcid *wcid;
+ 	__le32 *txwi;
+@@ -1210,7 +1211,18 @@
+ 	__mt76_tx_complete_skb(dev, wcid_idx, t->skb, free_list);
+ out:
+ 	t->skb = NULL;
+-	mt76_put_txwi(dev, t);
++	if (recycle)
++		list_add(&t->list, recycle);
++	else
++		mt76_put_txwi(dev, t);
++}
++EXPORT_SYMBOL_GPL(mt76_connac2_txwi_recycle);
++
++void mt76_connac2_txwi_free(struct mt76_dev *dev, struct mt76_txwi_cache *t,
++			    struct ieee80211_sta *sta,
++			    struct list_head *free_list)
++{
++	mt76_connac2_txwi_recycle(dev, t, sta, free_list, NULL);
+ }
+ EXPORT_SYMBOL_GPL(mt76_connac2_txwi_free);
+ 
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -908,6 +908,20 @@
+ 	}
+ }
+ 
++/* Keep the cache private only until the next 16 completions. DMA
++ * unmap and skb completion must never run under the cache lock.
++ */
++static void
++mt7915_txwi_flush(struct mt76_dev *mdev, struct list_head *recycle)
++{
++	if (list_empty(recycle))
++		return;
++
++	spin_lock(&mdev->lock);
++	list_splice_init(recycle, &mdev->txwi_cache);
++	spin_unlock(&mdev->lock);
++}
++
+ static void
+ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+ {
+@@ -918,6 +932,8 @@
+ 	struct ieee80211_sta *sta = NULL;
+ 	struct mt76_wcid *wcid = NULL;
+ 	LIST_HEAD(free_list);
++	LIST_HEAD(recycle);
++	u8 pending = 0;
+ 	void *end = data + len;
+ 	bool v3, wake = false;
+ 	u16 total, count = 0;
+@@ -992,14 +1008,27 @@
+ 				mt76_token_release_pair(mdev, first, second,
+ 							pair, &wake);
+ 				count += 2;
+-				for (i = 0; i < ARRAY_SIZE(pair); i++)
+-					if (pair[i])
+-						mt76_connac2_txwi_free(mdev, pair[i],
+-								       sta, &free_list);
++				for (i = 0; i < ARRAY_SIZE(pair); i++) {
++					if (!pair[i])
++						continue;
++
++					mt76_connac2_txwi_recycle(mdev, pair[i],
++								  sta, &free_list,
++								  &recycle);
++					if (++pending == 16) {
++						mt7915_txwi_flush(mdev, &recycle);
++						pending = 0;
++					}
++				}
+ 				continue;
+ 			}
+ 		}
+ 
++		if (pending) {
++			mt7915_txwi_flush(mdev, &recycle);
++			pending = 0;
++		}
++
+ 		for (i = 0; i < 1 + v3 && count < total; i++) {
+ 			if (v3) {
+ 				msdu = (info >> (15 * i)) & MT_TX_FREE_MSDU_ID_V3;
+@@ -1017,6 +1046,8 @@
+ 		}
+ 	}
+ 
++	if (pending)
++		mt7915_txwi_flush(mdev, &recycle);
+ 	mt7915_mac_tx_free_done(dev, &free_list, wake);
+ }
+ 
