@@ -62,6 +62,13 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # Qt5 GUI has a circular OpenGL Kconfig choice. Keep the rest of video.
+          for pkg in package/feeds/video/*; do
+            [[ -L "$pkg" ]] || continue
+            case "$(readlink -f "$pkg")" in
+              "$PWD"/feeds/video/frameworks/qt5/*) unlink "$pkg" ;;
+            esac
+          done
           {
             printf 'ponwrt '; git rev-parse HEAD
             for feed in feeds/*; do
@@ -142,7 +149,7 @@ jobs:
           kmod-mt7915e kmod-mt7916-firmware wpad-openssl airoha-en7581-mt7916-npu-firmware
           luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
-          luci-app-p910nd p910nd kmod-usb-printer
+          luci-app-p910nd p910nd printer-support kmod-usb-printer
           rsync openssh-sftp-server openssh-sftp-client curl ca-bundle
           luci-theme-argon luci-proto-ipv6 ip-full odhcp6c odhcpd-ipv6only
           iputils-ping iputils-tracepath bind-dig mtr-nojson tcpdump
@@ -188,9 +195,11 @@ jobs:
           PY
           make defconfig
           cp .config resolved-build.config
+          missing=0
           for p in $(cat required-packages.txt); do
-            grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; exit 1; }
+            grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; missing=1; }
           done
+          test "$missing" -eq 0
           case "$NPU" in
             ClankerNPU) selected=NPU_SIRHEROBRINE23; excluded=NPU_VENDOR_98K ;;
             98K) selected=NPU_VENDOR_98K; excluded=NPU_SIRHEROBRINE23 ;;
