@@ -1,0 +1,5 @@
+# AN7581 Full workflow
+
+- HomeBox is built from upstream v0.2.0 at d9c540e40cd6955620edddc12cca16ecd9bf4e32 with the adjacent patch. For default count-only downloads, the logical unit remains 1 MiB and the server sends 128 KiB blocks. Explicit size requests and response lengths are preserved. The exact binary hash built in each run is written into build metadata and checked against every sysupgrade rootfs. The implementation was tested on HG5585F-CT; the CI build does not reuse its device binary.
+- PF_RING 9.4.0 needs a Linux 6.18.57+ bind signature backport absent from the packages feed revision used in Actions run 50798400293. The adjacent patch is from ntop/PF_RING commit 10050952d12b1017ef45c750e19e3474d6900ef9, shipped in immortalwrt/packages 7a34fbb3596b47fd6d6438263f2d3d578c8f5c7c. Reproduced the incompatible pointer error without it and built pf_ring.ko with it for AArch64 / Linux 6.18.60.
+- Printer packages and FIT dependencies must be built in. When OpenWrt produces only the target-wide manifest, Full uses it as a fallback and still checks the required packages.

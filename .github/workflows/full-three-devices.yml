@@ -19,7 +19,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  homebox:
+    name: Build HomeBox 0.2.0 / 128 KiB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.22.1'
+      - name: Install HomeBox cross tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+      - name: Build and check HomeBox for ARM64 musl
+        run: bash ci/an7581-full/build-homebox.sh "$RUNNER_TEMP/homebox"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: an7581-homebox-arm64-musl
+          path: ${{ runner.temp }}/homebox/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: homebox
     name: Full three devices / ${{ inputs.npu }}
     env:
       NPU: ${{ inputs.npu }}
@@ -62,6 +85,17 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # Keep PF_RING selected. Backport the 6.18.57+ socket bind ABI fix
+          # when the installed 9.4.0 feed did not carry it.
+          pf=feeds/packages/libs/libpfring
+          if grep -Fxq 'PKG_VERSION:=9.4.0' "$pf/Makefile"; then
+            pf_patch=002-Fix-compilation-on-6.18.57.patch
+            if [[ -e "$pf/patches/$pf_patch" ]]; then
+              cmp "$pf/patches/$pf_patch" "ci/an7581-full/$pf_patch"
+            else
+              install -m 0644 "ci/an7581-full/$pf_patch" "$pf/patches/$pf_patch"
+            fi
+          fi
           # Qt5 GUI has a circular OpenGL Kconfig choice. Keep the rest of video.
           for pkg in package/feeds/video/*; do
             [[ -L "$pkg" ]] || continue
@@ -98,19 +132,20 @@ jobs:
             openssl ec -in private-key.pem -pubout -out public-key.pem
           fi
 
-      - name: Prepare HomeBox v0.2.0
+      - name: Download the HomeBox built for this run
+        uses: actions/download-artifact@v4
+        with:
+          name: an7581-homebox-arm64-musl
+          path: ${{ runner.temp }}/homebox
+
+      - name: Install verified HomeBox 0.2.0 / 128 KiB
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/homebox-linux-arm64-musl.tar.gz"
-          curl --fail --location --retry 3 -o "$archive" https://github.com/XGHeaven/homebox/releases/download/v0.2.0/homebox-linux-arm64-musl.tar.gz
-          echo "a8682498ae848489dcc4a5483f4e3a657cf4cf0a25af49a38f6751283b1046e8  $archive" | sha256sum -c -
+          (cd "$RUNNER_TEMP/homebox" && sha256sum -c sha256sums)
           mkdir -p files/usr/bin files/etc/init.d
-          tar -xOzf "$archive" homebox-linux-arm64-musl > files/usr/bin/homebox
-          chmod 0755 files/usr/bin/homebox
-          readelf -h files/usr/bin/homebox | grep AArch64
-          if readelf -l files/usr/bin/homebox | grep -q 'Requesting program interpreter'; then
-            echo "HomeBox must be statically linked"; exit 1
-          fi
+          install -m 0755 "$RUNNER_TEMP/homebox/homebox" files/usr/bin/homebox
+          sha256sum files/usr/bin/homebox > homebox.sha256
+          cat "$RUNNER_TEMP/homebox/source-revision.txt" >> source-revisions.txt
           cat > files/etc/init.d/homebox <<'EOF'
           #!/bin/sh /etc/rc.common
           START=95
@@ -150,6 +185,7 @@ jobs:
           luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
           luci-app-p910nd p910nd printer-support kmod-usb-printer
+          fitblk fit-check-sign
           rsync openssh-sftp-server openssh-sftp-client curl ca-bundle
           luci-theme-argon luci-proto-ipv6 ip-full odhcp6c odhcpd-ipv6only
           iputils-ping iputils-tracepath bind-dig mtr-nojson tcpdump
@@ -166,7 +202,8 @@ jobs:
           kmod-fs-f2fs kmod-fs-btrfs kmod-fs-xfs
           e2fsprogs dosfstools exfat-fsck exfat-mkfs ntfs-3g f2fs-tools
           '''.split()
-          settings = {'CONFIG_ALL_KMODS':'y', 'CONFIG_TARGET_ALL_PROFILES':'n',
+          settings = {'CONFIG_ALL_KMODS':'y', 'CONFIG_BUILD_LOG':'y',
+                      'CONFIG_TARGET_ALL_PROFILES':'n',
                       'CONFIG_TARGET_MULTI_PROFILE':'y', 'CONFIG_TARGET_PER_DEVICE_ROOTFS':'y',
                       'CONFIG_AIROHA_MT7916_NPU_VENDOR_98K':'y' if vendor else 'n',
                       'CONFIG_AIROHA_MT7916_NPU_SIRHEROBRINE23':'n' if vendor else 'y'}
@@ -214,9 +251,6 @@ jobs:
               test "$NPU" = ClankerNPU
             fi
           done
-          for p in fitblk fit-check-sign; do
-            grep -Eq "^CONFIG_PACKAGE_${p}=[ym]$" .config || { echo "::error::Missing FIT dependency: $p"; exit 1; }
-          done
           grep -Fxq 'CONFIG_ALL_KMODS=y' .config
           grep -Fxq 'CONFIG_KERNEL_DEBUG_FS=y' .config
           grep -Fxq 'CONFIG_BUSYBOX_CONFIG_DEVMEM=y' .config
@@ -256,6 +290,11 @@ jobs:
           if [[ ! -d logs ]]; then
             echo "No OpenWrt package logs directory was generated."
             exit 0
+          fi
+          echo "=== Packages that failed ==="
+          find logs -name error.txt -size +0c -print -exec tail -n 35 '{}' ';'
+          if [[ -f logs/package/feeds/packages/libpfring/compile.txt ]]; then
+            tail -n 80 logs/package/feeds/packages/libpfring/compile.txt
           fi
           echo "=== Non-empty build logs (up to 40, most recent first) ==="
           while IFS= read -r -d '' entry; do
@@ -302,20 +341,28 @@ jobs:
           set -euo pipefail
           mkdir -p release/metadata
           cp .config release/metadata/build.config
-          cp selected-kmods.txt required-packages.txt airoha-npu-revision.txt source-revisions.txt release/metadata/
+          cp selected-kmods.txt required-packages.txt airoha-npu-revision.txt source-revisions.txt homebox.sha256 release/metadata/
+          expected_homebox=$(awk '{print $1}' homebox.sha256)
           target=bin/targets/airoha/an7581
           for d in $DEVICES; do
             dest="release/$d"
             mkdir -p "$dest"
             find "$target" -maxdepth 1 -type f -name "*$d*" -exec cp -t "$dest" {} +
-            find "$dest" -maxdepth 1 -name '*sysupgrade.itb' -print -quit | grep -q . || { echo "::error::Missing image $d"; exit 1; }
             shopt -s nullglob
+            images=("$dest"/*sysupgrade.itb)
+            [[ ${#images[@]} -eq 1 && -s "${images[0]}" ]] || { echo "::error::Unexpected sysupgrade image count for $d"; exit 1; }
+            bash ci/an7581-full/verify-homebox-rootfs.sh "${images[0]}" "$expected_homebox" | tee -a release/metadata/homebox-rootfs.tsv
             manifests=("$dest"/*.manifest)
             if [ "${#manifests[@]}" -eq 0 ]; then
-              echo "::error::Missing manifest $d"; exit 1
+              shared="$target/ponwrt-airoha-an7581.manifest"
+              if [ ! -s "$shared" ]; then
+                echo "::error::Missing device and target manifests for $d"; exit 1
+              fi
+              cp -- "$shared" "$dest/"
+              manifests=("$dest/ponwrt-airoha-an7581.manifest")
             fi
             for manifest in "${manifests[@]}"; do
-              for p in $(cat required-packages.txt) fitblk fit-check-sign; do
+              for p in $(cat required-packages.txt); do
                 awk -v p="$p" '$1 == p {found=1} END {exit !found}' "$manifest" || { echo "::error::Missing package $p in $manifest"; exit 1; }
               done
             done
@@ -395,6 +442,8 @@ jobs:
           name: three-device-build-diagnostics-${{ inputs.npu }}
           path: |
             build.log
+            logs/**/error.txt
+            logs/**/libpfring/*.txt
             resolved-build.config
             selected-kmods.txt
             required-packages.txt

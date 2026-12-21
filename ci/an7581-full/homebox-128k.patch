@@ -1,0 +1,55 @@
+--- a/server/src/main.rs
++++ b/server/src/main.rs
+@@ -13,7 +13,10 @@
+ use serde::Deserialize;
+ use std::{path::PathBuf, time::Duration};
+ 
+-const WRITE_PACK_SIZE: usize = 1 * 1024 * 1024;
++const WRITE_PACK_SIZE: usize = 1024 * 1024;
++// Preserve the 1 MiB logical unit promised by ?count=, but feed the transport
++// smaller writes for the default (browser) request on this device.
++const DEFAULT_SEND_CHUNK_SIZE: usize = 128 * 1024;
+ const MAX_DOWNLOAD_CHUNK_SIZE: usize = 64 * 1024 * 1024;
+ const MAX_DOWNLOAD_TOTAL_SIZE: usize = 1024 * 1024 * 1024;
+ 
+@@ -73,11 +76,8 @@
+         .clone()
+         .and_then(|s| s.parse::<usize>().ok())
+         .unwrap_or(8);
+-    let size = query
+-        .size
+-        .clone()
+-        .and_then(|s| s.parse::<usize>().ok())
+-        .unwrap_or(WRITE_PACK_SIZE);
++    let requested_size = query.size.as_deref().and_then(|s| s.parse::<usize>().ok());
++    let size = requested_size.unwrap_or(WRITE_PACK_SIZE);
+ 
+     if size > MAX_DOWNLOAD_CHUNK_SIZE {
+         return HttpResponse::BadRequest().body(format!(
+@@ -91,7 +91,16 @@
+         ));
+     }
+ 
+-    let chunk = Bytes::from(vec![0u8; size]);
++    // The bounds above permit multiplication without overflow. Explicit size
++    // callers keep the original block size; count-only browser requests keep
++    // exactly the same total payload as before.
++    let total = count * size;
++    let send_size = requested_size.unwrap_or(DEFAULT_SEND_CHUNK_SIZE).max(1);
++    let chunk = Bytes::from(vec![0u8; send_size.min(total)]);
++    let payload = (0..total).step_by(send_size).map(move |offset| {
++        let len = (total - offset).min(send_size);
++        Ok::<_, Error>(chunk.slice(..len))
++    });
+ 
+     HttpResponse::Ok()
+         .content_type("application/octet-stream")
+@@ -101,7 +110,7 @@
+         ))
+         .append_header(("Content-Disposition", "attachment; filename=random.dat"))
+         .append_header(("Content-Transfer-Encoding", "binary"))
+-        .streaming(iter(0..count).map(move |_| Ok::<_, Error>(chunk.clone())))
++        .streaming(iter(payload))
+ }
+ 
+ async fn upload(mut body: web::Payload) -> impl Responder {
