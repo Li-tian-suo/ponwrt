@@ -1,0 +1,38 @@
+mt7915: bound BA TID and reset MT7916 aggregation policy on reassociation
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -911,6 +911,14 @@
+ 
+ 	switch (ev) {
+ 	case MT76_STA_EVENT_ASSOC:
++		/* AUTH -> ASSOC may reuse the station after a failed DELBA.
++		 * A port authorization update must not reset live BA policy.
++		 */
++		if (is_mt7916(mdev)) {
++			WRITE_ONCE(msta->tx_amsdu_blocked, 0);
++			msta->wcid.amsdu = false;
++		}
++
+ 		ret = mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_CONNECT, true);
+ 		if (ret)
+ 			return ret;
+@@ -1026,13 +1034,18 @@
+ 	enum ieee80211_ampdu_mlme_action action = params->action;
+ 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+ 	struct ieee80211_sta *sta = params->sta;
+-	struct ieee80211_txq *txq = sta->txq[params->tid];
++	struct ieee80211_txq *txq;
+ 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+ 	u16 tid = params->tid;
+ 	u16 ssn = params->ssn;
+ 	struct mt76_txq *mtxq;
+ 	int ret = 0;
+ 
++	/* STA_REC_BA.ba_en is an 8-bit bitmap for both directions. */
++	if (tid >= 8)
++		return -EINVAL;
++
++	txq = sta->txq[tid];
+ 	if (!txq)
+ 		return -EINVAL;
+ 
