@@ -1,0 +1,164 @@
+nft_fullcone: keep active UDP mappings on exhaustion and initialize NAT ranges
+--- a/src/nf_nat_fullcone.c
++++ b/src/nf_nat_fullcone.c
+@@ -162,7 +162,7 @@
+ #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+-static uint16_t find_appropriate_port6(struct fullcone_tables *fc, struct net *net,
++static int find_appropriate_port6(struct fullcone_tables *fc, struct net *net,
+ 				       const struct nf_conntrack_zone *zone,
+ 				       const uint16_t original_port, const union nf_inet_addr *ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+@@ -174,7 +174,7 @@
+ #endif
+ 
+ #else
+-static uint16_t find_appropriate_port6(struct fullcone_tables *fc, struct net *net, const u16 zone,
++static int find_appropriate_port6(struct fullcone_tables *fc, struct net *net, const u16 zone,
+ 				       const uint16_t original_port, const union nf_inet_addr *ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+ 				       struct nf_nat_range2 *range);
+@@ -188,7 +188,7 @@
+ #endif
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+-static uint16_t find_appropriate_port(struct fullcone_tables *fc, struct net *net,
++static int find_appropriate_port(struct fullcone_tables *fc, struct net *net,
+ 				      const struct nf_conntrack_zone *zone,
+ 				      const uint16_t original_port, const __be32 ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+@@ -198,7 +198,7 @@
+ #endif
+ 
+ #else
+-static uint16_t find_appropriate_port(struct fullcone_tables *fc, struct net *net, const u16 zone,
++static int find_appropriate_port(struct fullcone_tables *fc, struct net *net, const u16 zone,
+ 				      const uint16_t original_port, const __be32 ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+ 				      struct nf_nat_range2 *range);
+@@ -772,8 +772,8 @@
+ 	struct hlist_node *tmp;
+ 
+ 	hash_for_each_possible_safe(fc->mapping6_table_by_ext_port, p_current, tmp, node_by_ext_port, port) {
+-		if (p_current->port == port && check_mapping6(p_current, net, zone)
+-		    && nf_inet_addr_cmp(&p_current->addr, ext_ip)) {
++		if (p_current->port == port && nf_inet_addr_cmp(&p_current->addr, ext_ip)
++		    && check_mapping6(p_current, net, zone)) {
+ 			return p_current;
+ 		}
+ 	}
+@@ -795,8 +795,8 @@
+ 	struct hlist_node *tmp;
+ 
+ 	hash_for_each_possible_safe(fc->mapping_table_by_ext_port, p_current, tmp, node_by_ext_port, port) {
+-		if (p_current->port == port && check_mapping(p_current, net, zone)
+-		    && p_current->addr == ext_ip) {
++		if (p_current->port == port && p_current->addr == ext_ip
++		    && check_mapping(p_current, net, zone)) {
+ 			return p_current;
+ 		}
+ 	}
+@@ -806,7 +806,7 @@
+ 
+ #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+-static uint16_t find_appropriate_port6(struct fullcone_tables *fc, struct net *net,
++static int find_appropriate_port6(struct fullcone_tables *fc, struct net *net,
+ 				       const struct nf_conntrack_zone *zone,
+ 				       const uint16_t original_port, const union nf_inet_addr *ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+@@ -815,7 +815,7 @@
+ 				       struct nf_nat_range *range)
+ #endif
+ #else
+-static uint16_t find_appropriate_port6(struct fullcone_tables *fc, struct net *net, const u16 zone,
++static int find_appropriate_port6(struct fullcone_tables *fc, struct net *net, const u16 zone,
+ 				       const uint16_t original_port, const union nf_inet_addr *ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+ 				       struct nf_nat_range2 *range)
+@@ -878,17 +878,13 @@
+ 		}
+ 	}
+ 
+-	/* 3. at least we tried. override a previous mapping. */
+-	selected = min + start;
+-	mapping = get_mapping6_by_ext_port(fc, selected, ext_ip, net, zone);
+-	kill_mapping6(mapping);
+-
+-	return selected;
++	/* Do not evict a live mapping or repeat a destructive lookup. */
++	return -ENOSPC;
+ }
+ #endif
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+-static uint16_t find_appropriate_port(struct fullcone_tables *fc, struct net *net,
++static int find_appropriate_port(struct fullcone_tables *fc, struct net *net,
+ 				      const struct nf_conntrack_zone *zone,
+ 				      const uint16_t original_port, const __be32 ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+@@ -897,7 +893,7 @@
+ 				      struct nf_nat_range *range)
+ #endif
+ #else
+-static uint16_t find_appropriate_port(struct fullcone_tables *fc, struct net *net, const u16 zone,
++static int find_appropriate_port(struct fullcone_tables *fc, struct net *net, const u16 zone,
+ 				      const uint16_t original_port, const __be32 ext_ip,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+ 				      struct nf_nat_range2 *range)
+@@ -960,12 +956,8 @@
+ 		}
+ 	}
+ 
+-	/* 3. at least we tried. override a previous mapping. */
+-	selected = min + start;
+-	mapping = get_mapping_by_ext_port(fc, selected, ext_ip, net, zone);
+-	kill_mapping(mapping);
+-
+-	return selected;
++	/* Do not evict a live mapping or repeat a destructive lookup. */
++	return -ENOSPC;
+ }
+ 
+ #if IS_ENABLED(CONFIG_NF_NAT_IPV6) || (IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+@@ -1278,7 +1270,8 @@
+ 	enum ip_conntrack_info ctinfo;
+ 	struct nf_conn_nat *nat;
+ 	struct nf_conntrack_tuple *ct_tuple, *ct_tuple_origin;
+-	uint16_t port, original_port, want_port, min_port, max_port;
++	uint16_t port, original_port, min_port, max_port;
++	int want_port = -ENOSPC;
+ 	uint8_t protonum;
+ 	bool is_src_mapping_active;
+ 
+@@ -1462,6 +1455,11 @@
+ 				    find_appropriate_port6(fc, net, zone, original_port, &newrange->min_addr, range);
+ 			}
+ 
++			if (want_port < 0) {
++				ret = NF_DROP;
++				goto unlock;
++			}
++
+ 			newrange->flags = NF_NAT_RANGE_MAP_IPS | NF_NAT_RANGE_PROTO_SPECIFIED;
+ 			newrange->min_proto.udp.port = cpu_to_be16(want_port);
+ 			newrange->max_proto = newrange->min_proto;
+@@ -1545,7 +1543,7 @@
+ 				  const struct net_device *out)
+ {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+-	struct nf_nat_range2 newrange;
++	struct nf_nat_range2 newrange = {};
+ #else
+ 	struct nf_nat_range newrange;
+ #endif
+@@ -1616,7 +1614,7 @@
+ 				  const struct net_device *out)
+ {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+-	struct nf_nat_range2 newrange;
++	struct nf_nat_range2 newrange = {};
+ #else
+ 	struct nf_nat_range newrange;
+ #endif
