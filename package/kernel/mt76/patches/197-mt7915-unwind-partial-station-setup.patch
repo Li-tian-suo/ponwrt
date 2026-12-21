@@ -1,0 +1,34 @@
+mt7915: reject failed WCID setup and unwind partial association
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -838,7 +838,12 @@
+ 
+ 	mt7915_mac_wtbl_update(dev, idx,
+ 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+-	mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_DISCONNECT, true);
++	/* mt76 publishes the WCID only after sta_add succeeds. */
++	err = mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_DISCONNECT, true);
++	if (err) {
++		mt76_wcid_mask_clear(mdev->wcid_mask, idx);
++		return err;
++	}
+ 
+ 	if (!is_mt7915(&dev->mt76)) {
+ 		mt7915_mcu_set_vow_drr_ctrl(dev, msta, VOW_DRR_CTRL_STA_PAUSE, 0);
+@@ -927,8 +932,15 @@
+ 		mt76_rmw_field(dev, addr, GENMASK(7, 0), 0xa0);
+ 
+ 		ret = mt7915_mcu_add_rate_ctrl(dev, vif, sta, &msta->wcid, false);
+-		if (ret)
++		if (ret) {
++			/* mac80211 will not send DISASSOC for a failed ASSOC. */
++			if (mt7915_mcu_add_sta(dev, vif, sta,
++					       CONN_STATE_DISCONNECT, false))
++				dev_warn_ratelimited(mdev->dev,
++						     "WCID %u rollback failed\n",
++						     msta->wcid.idx);
+ 			return ret;
++		}
+ 
+ 		msta->wcid.tx_info |= MT_WCID_TX_INFO_SET;
+ 		msta->wcid.sta = 1;
