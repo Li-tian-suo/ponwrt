@@ -1,0 +1,106 @@
+--- a/tx.c
++++ b/tx.c
+@@ -1007,12 +1007,12 @@
+ }
+ EXPORT_SYMBOL_GPL(mt76_rx_token_consume);
+ 
+-struct mt76_txwi_cache *
+-mt76_token_release(struct mt76_dev *dev, int token, bool *wake)
++static struct mt76_txwi_cache *
++mt76_token_remove_locked(struct mt76_dev *dev, int token)
+ {
+ 	struct mt76_txwi_cache *txwi;
+ 
+-	spin_lock_bh(&dev->token_lock);
++	lockdep_assert_held(&dev->token_lock);
+ 
+ 	txwi = idr_remove(&dev->token, token);
+ 	if (txwi) {
+@@ -1032,16 +1032,45 @@
+ #endif
+ 	}
+ 
++	return txwi;
++}
++
++static inline void mt76_token_check_wake(struct mt76_dev *dev, bool *wake)
++{
+ 	if (wake && dev->token_count < dev->token_size - MT76_TOKEN_FREE_THR &&
+ 	    dev->phy.q_tx[0]->blocked)
+ 		*wake = true;
++}
+ 
++struct mt76_txwi_cache *
++mt76_token_release(struct mt76_dev *dev, int token, bool *wake)
++{
++	struct mt76_txwi_cache *txwi;
++
++	spin_lock_bh(&dev->token_lock);
++	txwi = mt76_token_remove_locked(dev, token);
++	mt76_token_check_wake(dev, wake);
+ 	spin_unlock_bh(&dev->token_lock);
+ 
+ 	return txwi;
+ }
+ EXPORT_SYMBOL_GPL(mt76_token_release);
+ 
++/* A single TX-free word reports both IDs. Detach both before allowing
++ * reuse, even when the second ID is stale or repeats the first one.
++ * The caller still owns DMA unmap and skb completion outside this lock.
++ */
++void mt76_token_release_pair(struct mt76_dev *dev, u16 first, u16 second,
++			     struct mt76_txwi_cache **pair, bool *wake)
++{
++	spin_lock_bh(&dev->token_lock);
++	pair[0] = mt76_token_remove_locked(dev, first);
++	pair[1] = mt76_token_remove_locked(dev, second);
++	mt76_token_check_wake(dev, wake);
++	spin_unlock_bh(&dev->token_lock);
++}
++EXPORT_SYMBOL_GPL(mt76_token_release_pair);
++
+ struct mt76_txwi_cache *
+ mt76_rx_token_release(struct mt76_dev *dev, int token)
+ {
+--- a/mt76.h
++++ b/mt76.h
+@@ -2078,6 +2078,8 @@
+ 
+ struct mt76_txwi_cache *
+ mt76_token_release(struct mt76_dev *dev, int token, bool *wake);
++void mt76_token_release_pair(struct mt76_dev *dev, u16 first, u16 second,
++			     struct mt76_txwi_cache **pair, bool *wake);
+ int mt76_token_consume(struct mt76_dev *dev, struct mt76_txwi_cache **ptxwi);
+ void __mt76_set_tx_blocked(struct mt76_dev *dev, bool blocked);
+ struct mt76_txwi_cache *mt76_rx_token_release(struct mt76_dev *dev, int token);
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -978,6 +978,28 @@
+ 		if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3))
+ 			continue;
+ 
++		/* Never consume padding or a second ID past the advertised
++		 * count. Sparse words and legacy reports use the scalar path.
++		 */
++		if (v3 && is_mt7916(mdev) && total - count >= 2) {
++			u16 first = info & MT_TX_FREE_MSDU_ID_V3;
++			u16 second = (info >> 15) & MT_TX_FREE_MSDU_ID_V3;
++
++			if (first != MT_TX_FREE_MSDU_ID_V3 &&
++			    second != MT_TX_FREE_MSDU_ID_V3) {
++				struct mt76_txwi_cache *pair[2];
++
++				mt76_token_release_pair(mdev, first, second,
++							pair, &wake);
++				count += 2;
++				for (i = 0; i < ARRAY_SIZE(pair); i++)
++					if (pair[i])
++						mt76_connac2_txwi_free(mdev, pair[i],
++								       sta, &free_list);
++				continue;
++			}
++		}
++
+ 		for (i = 0; i < 1 + v3 && count < total; i++) {
+ 			if (v3) {
+ 				msdu = (info >> (15 * i)) & MT_TX_FREE_MSDU_ID_V3;
