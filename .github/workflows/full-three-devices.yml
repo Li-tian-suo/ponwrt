@@ -55,6 +55,8 @@ jobs:
     env:
       NPU: ${{ inputs.npu }}
       DEVICES: fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 3G
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -109,6 +111,22 @@ jobs:
           key: ponwrt-dl-an7581-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
           restore-keys: |
             ponwrt-dl-an7581-
+
+      - name: Restore compiled C and C++ cache
+        id: restore_ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ponwrt-ccache-v1-${{ runner.os }}-${{ runner.arch }}-an7581-${{ inputs.npu }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ponwrt-ccache-v1-${{ runner.os }}-${{ runner.arch }}-an7581-${{ inputs.npu }}-
+      - name: Initialize compiler cache
+        run: |
+          mkdir -p .ccache
+          export CCACHE_DIR="$PWD/.ccache"
+          ccache --max-size=3G
+          ccache --zero-stats
+          ccache --show-stats
 
       - name: Install feeds
         run: |
@@ -248,7 +266,7 @@ jobs:
           kmod-fs-f2fs kmod-fs-btrfs kmod-fs-xfs
           e2fsprogs dosfstools exfat-fsck exfat-mkfs ntfs-3g f2fs-tools
           '''.split()
-          settings = {'CONFIG_ALL_KMODS':'y', 'CONFIG_BUILD_LOG':'y',
+          settings = {'CONFIG_ALL_KMODS':'y', 'CONFIG_BUILD_LOG':'y', 'CONFIG_DEVEL':'y', 'CONFIG_CCACHE':'y',
                       'CONFIG_TARGET_ALL_PROFILES':'n',
                       'CONFIG_TARGET_MULTI_PROFILE':'y', 'CONFIG_TARGET_PER_DEVICE_ROOTFS':'y',
                       'CONFIG_AIROHA_MT7916_NPU_VENDOR_98K':'y' if vendor else 'n',
@@ -297,6 +315,7 @@ jobs:
               test "$NPU" = ClankerNPU
             fi
           done
+          grep -Fxq 'CONFIG_CCACHE=y' .config
           grep -Fxq 'CONFIG_ALL_KMODS=y' .config
           grep -Fxq 'CONFIG_KERNEL_DEBUG_FS=y' .config
           grep -Fxq 'CONFIG_BUSYBOX_CONFIG_DEVMEM=y' .config
@@ -540,3 +559,18 @@ jobs:
             source-revisions.txt
           if-no-files-found: ignore
           retention-days: 7
+
+
+      # Preserve usable compiler objects on failure as well as success.
+      - name: Show compiler cache statistics
+        if: always() && (steps.build_an7581.outcome == 'success' || steps.build_an7581.outcome == 'failure')
+        continue-on-error: true
+        run: CCACHE_DIR="$PWD/.ccache" ccache --show-stats
+
+      - name: Save compiler cache even after build failure
+        if: always() && (steps.build_an7581.outcome == 'success' || steps.build_an7581.outcome == 'failure')
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.restore_ccache.outputs.cache-primary-key }}
