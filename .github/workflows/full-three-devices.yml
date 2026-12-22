@@ -31,7 +31,15 @@ jobs:
       - name: Install HomeBox cross tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          # GCC only recommends the target C headers; --no-install-recommends
+          # otherwise leaves ring's stdint.h including the host libc headers.
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            libc6-dev-arm64-cross linux-libc-dev-arm64-cross
+          test -f /usr/aarch64-linux-gnu/include/bits/libc-header-start.h
+          printf '#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\nuint64_t probe(void) { return sizeof(size_t); }\n' | \
+            aarch64-linux-gnu-gcc -x c -Werror -c -o "$RUNNER_TEMP/homebox-cross-probe.o" -
+          aarch64-linux-gnu-readelf -h "$RUNNER_TEMP/homebox-cross-probe.o" | grep -F AArch64
       - name: Build and check HomeBox for ARM64 musl
         run: bash ci/an7581-full/build-homebox.sh "$RUNNER_TEMP/homebox"
       - uses: actions/upload-artifact@v4
