@@ -91,6 +91,25 @@ jobs:
             done
           } > clanker-network-revisions.txt
 
+      - name: Set new Wi-Fi defaults to HE160 and CN
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc")
+          text = p.read_text()
+          before_width = '\t\telse if (width > 80)\n\t\t\twidth = 80;'
+          after_width = '\t\telse if (band_name == "5G" && band.he && width >= 160)\n\t\t\twidth = 160;\n' + before_width
+          before_country = "\t\tif (!country && band_name != '2g')\n\t\t\tdefaults = null;"
+          after_country = before_country + "\n\n\t\tif (!country && (band_name == '2g' || band_name == '5g'))\n\t\t\tcountry = 'CN';"
+          assert text.count(before_width) == 1, "Wi-Fi width generator changed"
+          assert text.count(before_country) == 1, "Wi-Fi country generator changed"
+          p.write_text(text.replace(before_width, after_width, 1).replace(before_country, after_country, 1))
+          PY
+          git diff --check -- package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
+          git diff -- package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
+
       - name: Free build space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
