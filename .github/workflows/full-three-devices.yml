@@ -62,12 +62,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Pin Clanker network stack to the CT031 freeze
+      - name: Pin Clanker network stack to the TX195 freeze
         if: env.NPU == 'ClankerNPU'
         shell: bash
         run: |
           set -euo pipefail
-          freeze=ea859078eb0460a539979ba12acbffdbb7042447
+          freeze=8a031c84ab37a0d1b74c37c672fbab6d6d4c3cd3
           git fetch --no-tags --depth=1 origin "$freeze"
           test "$(git rev-parse FETCH_HEAD)" = "$freeze"
           paths=(package/kernel/mt76 package/kernel/mac80211
@@ -75,7 +75,15 @@ jobs:
                  target/linux/airoha package/network/utils/fullconenat-nft)
           git restore --source="$freeze" --worktree -- "${paths[@]}"
           git diff --exit-code "$freeze" -- "${paths[@]}"
-          grep -Fxq 'PKG_RELEASE:=15' package/kernel/mt76/Makefile
+          grep -Fxq 'PKG_RELEASE:=18' package/kernel/mt76/Makefile
+          test "$(git rev-parse "$freeze:package/kernel/mt76")" = 8f8ce9ffbefb7806c78af8f71ffa73f0e5229b7c
+          test "$(git rev-parse "$freeze:package/kernel/mac80211")" = 3cacb6a84af6f107d07b4ed536c5adf081546c25
+          test "$(git rev-parse "$freeze:package/firmware/airoha-en7581-mt7916-npu-firmware")" = 98333f660cfc866cb87ce2ba0da88c67750075cc
+          test "$(git rev-parse "$freeze:target/linux/airoha")" = d2decdf091ae99d0b0de6febacc05bc684c9f636
+          test "$(git rev-parse "$freeze:package/network/utils/fullconenat-nft")" = 7f9275621f4c5170f52adfa17aa7c7bcb59a0c90
+          test -s package/kernel/mt76/patches/193-mt7916-batch-tx-free-pairs.patch
+          test -s package/kernel/mt76/patches/194-mt7916-batch-txwi-cache-return.patch
+          test -s package/kernel/mt76/patches/195-mt7916-scope-amsdu-restrictions-to-tid.patch
           {
             printf 'clanker-network-baseline %s\n' "$freeze"
             for path in "${paths[@]}"; do
@@ -401,7 +409,7 @@ jobs:
             done
           done
 
-      - name: Verify Clanker payload and frozen wireless driver in image
+      - name: Verify Clanker TX195 payload and actual packaged wireless driver in image
         if: env.NPU == 'ClankerNPU'
         shell: bash
         run: |
@@ -410,6 +418,9 @@ jobs:
           (cd "$src" && sha256sum -c SHA256SUMS)
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
+          mapfile -t built_modules < <(find build_dir -type f -path '*/ipkg-*/kmod-mt7915e/lib/modules/*/mt7915e.ko')
+          [[ ${#built_modules[@]} == 1 && -s "${built_modules[0]}" ]]
+          driver_rel="${built_modules[0]#*/kmod-mt7915e/}"
           for board in $DEVICES; do
             fit=(bin/targets/airoha/an7581/*-"$board"-*sysupgrade.itb)
             [[ ${#fit[@]} == 1 && -s "${fit[0]}" ]]
@@ -428,6 +439,9 @@ jobs:
               rm -f "$work/rootfs"
               dumpimage -T flat_dt -p "$idx" -o "$work/rootfs" "${fit[0]}" >/dev/null
               [[ $(unsquashfs -cat "$work/rootfs" lib/firmware/airoha/en7581_MT7916_npu_provider) == sirherobrine23 ]]
+              unsquashfs -cat "$work/rootfs" "$driver_rel" > "$work/mt7915e.ko"
+              cmp "$work/mt7915e.ko" "${built_modules[0]}"
+              printf '%s %s mt7915e %s\n' "$board" "$cfg" "$(sha256sum "$work/mt7915e.ko" | awk '{print $1}')" >> clanker-payloads.txt
               for part in rv32 data; do
                 unsquashfs -cat "$work/rootfs" "lib/firmware/airoha/en7581_MT7916_npu_$part.bin" > "$work/$part.bin"
                 cmp "$work/$part.bin" "$src/en7581_mt7916_npu_$part.bin"
@@ -466,8 +480,8 @@ jobs:
             fi
             for manifest in "${manifests[@]}"; do
               if [[ "$NPU" == ClankerNPU ]]; then
-                awk '$1 == "kmod-mt7915e" && $NF ~ /-r15$/ { ok=1 } END { exit !ok }' "$manifest" || {
-                  echo "::error::Expected frozen mt7915e r15 in $manifest"; exit 1;
+                awk '$1 == "kmod-mt7915e" && $NF ~ /-r18$/ { ok=1 } END { exit !ok }' "$manifest" || {
+                  echo "::error::Expected TX195 mt7915e r18 in $manifest"; exit 1;
                 }
               fi
               for p in $(cat required-packages.txt); do
