@@ -60,6 +60,27 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Pin Clanker network stack to the CT031 freeze
+        if: env.NPU == 'ClankerNPU'
+        shell: bash
+        run: |
+          set -euo pipefail
+          freeze=ea859078eb0460a539979ba12acbffdbb7042447
+          git fetch --no-tags --depth=1 origin "$freeze"
+          test "$(git rev-parse FETCH_HEAD)" = "$freeze"
+          paths=(package/kernel/mt76 package/kernel/mac80211
+                 package/firmware/airoha-en7581-mt7916-npu-firmware
+                 target/linux/airoha package/network/utils/fullconenat-nft)
+          git restore --source="$freeze" --worktree -- "${paths[@]}"
+          git diff --exit-code "$freeze" -- "${paths[@]}"
+          grep -Fxq 'PKG_RELEASE:=15' package/kernel/mt76/Makefile
+          {
+            printf 'clanker-network-baseline %s\n' "$freeze"
+            for path in "${paths[@]}"; do
+              printf '%s %s\n' "$path" "$(git rev-parse "$freeze:$path")"
+            done
+          } > clanker-network-revisions.txt
+
       - name: Free build space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
@@ -361,12 +382,50 @@ jobs:
             done
           done
 
+      - name: Verify Clanker payload and frozen wireless driver in image
+        if: env.NPU == 'ClankerNPU'
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=dl/sirherobrine23-clankernpu-8872070fc3859fe45b41af8acc72be2553ecce71-an7581-mt7916-r13-ct2-compact1
+          (cd "$src" && sha256sum -c SHA256SUMS)
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          for board in $DEVICES; do
+            fit=(bin/targets/airoha/an7581/*-"$board"-*sysupgrade.itb)
+            [[ ${#fit[@]} == 1 && -s "${fit[0]}" ]]
+            images=$(fdtget -l "${fit[0]}" /images)
+            configs=$(fdtget -l "${fit[0]}" /configurations)
+            for cfg in $configs; do
+              refs=()
+              for ref in $(fdtget -t s "${fit[0]}" "/configurations/$cfg" loadables); do
+                if [[ $(fdtget -t s "${fit[0]}" "/images/$ref" type) == filesystem ]]; then
+                  refs+=("$ref")
+                fi
+              done
+              [[ ${#refs[@]} == 1 ]]
+              idx=$(awk -v ref="${refs[0]}" '$1==ref {print NR-1}' <<< "$images")
+              test -n "$idx"
+              rm -f "$work/rootfs"
+              dumpimage -T flat_dt -p "$idx" -o "$work/rootfs" "${fit[0]}" >/dev/null
+              [[ $(unsquashfs -cat "$work/rootfs" lib/firmware/airoha/en7581_MT7916_npu_provider) == sirherobrine23 ]]
+              for part in rv32 data; do
+                unsquashfs -cat "$work/rootfs" "lib/firmware/airoha/en7581_MT7916_npu_$part.bin" > "$work/$part.bin"
+                cmp "$work/$part.bin" "$src/en7581_mt7916_npu_$part.bin"
+                printf '%s %s %s %s\n' "$board" "$cfg" "$part" "$(sha256sum "$work/$part.bin" | awk '{print $1}')" >> clanker-payloads.txt
+              done
+            done
+          done
+
       - name: Validate and organize firmware
         run: |
           set -euo pipefail
           mkdir -p release/metadata
           cp .config release/metadata/build.config
           cp selected-kmods.txt required-packages.txt airoha-npu-revision.txt source-revisions.txt homebox.sha256 release/metadata/
+          if [[ "$NPU" == ClankerNPU ]]; then
+            cp clanker-network-revisions.txt clanker-payloads.txt release/metadata/
+          fi
           expected_homebox=$(awk '{print $1}' homebox.sha256)
           target=bin/targets/airoha/an7581
           for d in $DEVICES; do
@@ -387,6 +446,11 @@ jobs:
               manifests=("$dest/ponwrt-airoha-an7581.manifest")
             fi
             for manifest in "${manifests[@]}"; do
+              if [[ "$NPU" == ClankerNPU ]]; then
+                awk '$1 == "kmod-mt7915e" && $NF ~ /-r15$/ { ok=1 } END { exit !ok }' "$manifest" || {
+                  echo "::error::Expected frozen mt7915e r15 in $manifest"; exit 1;
+                }
+              fi
               for p in $(cat required-packages.txt); do
                 awk -v p="$p" '$1 == p {found=1} END {exit !found}' "$manifest" || { echo "::error::Missing package $p in $manifest"; exit 1; }
               done
