@@ -273,7 +273,7 @@ jobs:
           luci-app-onu luci-i18n-onu-zh-cn luci-app-pon-status airoha-pond airoha-ponctl
           luci-app-airoha-npu luci-i18n-airoha-npu-zh-cn iw
           kmod-mt7915e kmod-mt7916-firmware wpad-openssl airoha-en7581-mt7916-npu-firmware
-          luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
+          luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
           fitblk fit-check-sign
           rsync openssh-sftp-server openssh-sftp-client curl ca-bundle
@@ -300,8 +300,9 @@ jobs:
           for guard in ('TDMA_LENGTH_GUARD','PIPELINE_ORDER','TDMA_ENQUEUE_LOCK'):
               settings['CONFIG_AIROHA_MT7916_'+guard] = 'y' if vendor else 'n'
           settings.update({'CONFIG_PACKAGE_'+x:'y' for x in required})
-          # Exclude the print server from Full images; keep all-kmod coverage.
-          excluded = ('luci-app-p910nd', 'p910nd', 'printer-support', 'luci-i18n-p910nd-zh-cn')
+          # Exclude the print server and legacy bandwidth monitor; keep all-kmod coverage.
+          excluded = ('luci-app-p910nd', 'p910nd', 'printer-support', 'luci-i18n-p910nd-zh-cn',
+                      'luci-app-nlbwmon', 'nlbwmon', 'luci-i18n-nlbwmon-zh-cn')
           settings.update({'CONFIG_PACKAGE_'+x:'n' for x in excluded})
           for d in devices:
               settings['CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'+d] = 'y'
@@ -325,8 +326,8 @@ jobs:
           PY
           make defconfig
           cp .config resolved-build.config
-          if grep -E '^CONFIG_PACKAGE_(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^=]+)=[ym]$' .config; then
-            echo '::error::Unexpected printer server package selected'; exit 1
+          if grep -E '^CONFIG_PACKAGE_(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^=]+|luci-app-nlbwmon|nlbwmon|luci-i18n-nlbwmon-[^=]+)=[ym]$' .config; then
+            echo '::error::Unexpected excluded service package selected'; exit 1
           fi
           missing=0
           for p in $(cat required-packages.txt); do
@@ -503,8 +504,8 @@ jobs:
               manifests=("$dest/ponwrt-airoha-an7581.manifest")
             fi
             for manifest in "${manifests[@]}"; do
-              if grep -Eq '^(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^[:space:]]+)[[:space:]]' "$manifest"; then
-                echo "::error::Unexpected printer server in $manifest"; exit 1
+              if grep -Eq '^(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^[:space:]]+|luci-app-nlbwmon|nlbwmon|luci-i18n-nlbwmon-[^[:space:]]+)[[:space:]]' "$manifest"; then
+                echo "::error::Unexpected excluded service in $manifest"; exit 1
               fi
               if [[ "$NPU" == ClankerNPU ]]; then
                 awk '$1 == "kmod-mt7915e" && $NF ~ /-r18$/ { ok=1 } END { exit !ok }' "$manifest" || {
