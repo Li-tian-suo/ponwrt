@@ -10,6 +10,11 @@ on:
         required: true
         default: 98K
         options: [ClankerNPU, 98K]
+      dpi_lab:
+        description: "Build experimental AN7581 DPI APKs only (not enabled or included in firmware)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -252,6 +257,14 @@ jobs:
           EOF
           chmod 0755 files/etc/init.d/homebox
 
+      - name: Stage experimental DPI APK sources
+        if: inputs.dpi_lab
+        run: |
+          set -euo pipefail
+          test ! -e package/kernel/airoha-dpi-lab
+          python3 experiments/airoha-dpi-lab/validate.py
+          cp -a experiments/airoha-dpi-lab package/kernel/airoha-dpi-lab
+
       - name: Configure three-device full build
         run: |
           set -euo pipefail
@@ -321,7 +334,14 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           Path('required-packages.txt').write_text('\n'.join(required)+'\n')
           PY
+          if [[ "${{ inputs.dpi_lab }}" == "true" ]]; then
+            printf '\nCONFIG_PACKAGE_kmod-airoha-dpi-lab=m\nCONFIG_PACKAGE_airoha-dpi-lab-data=m\n' >> .config
+          fi
           make defconfig
+          if [[ "${{ inputs.dpi_lab }}" == "true" ]]; then
+            grep -Fxq 'CONFIG_PACKAGE_kmod-airoha-dpi-lab=m' .config
+            grep -Fxq 'CONFIG_PACKAGE_airoha-dpi-lab-data=m' .config
+          fi
           cp .config resolved-build.config
           missing=0
           for p in $(cat required-packages.txt); do
@@ -373,6 +393,16 @@ jobs:
         run: |
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Verify experimental DPI APKs are separate
+        if: inputs.dpi_lab
+        run: |
+          set -euo pipefail
+          test -n "$(find bin -type f -name 'kmod-airoha-dpi-lab-*.apk' -print -quit)"
+          test -n "$(find bin -type f -name 'airoha-dpi-lab-data-*.apk' -print -quit)"
+          for manifest in bin/targets/airoha/an7581/*.manifest; do
+            if grep -Eq '^(kmod-airoha-dpi-lab|airoha-dpi-lab-data) ' "$manifest"; then exit 1; fi
+          done
 
       # Port the failure diagnostics from debug/release-verbose (491f682).
       - name: Print build failure diagnostics

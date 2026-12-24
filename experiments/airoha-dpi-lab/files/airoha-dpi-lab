@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+proc=/proc/airoha_dpi
+case "${1:-status}" in
+  status)
+    test -r "$proc/status" || { echo 'DPI module not loaded (expected by default).'; exit 1; }
+    cat "$proc/status"
+    ;;
+  load-rules)
+    test -w "$proc/rules" || { echo 'Module not loaded.' >&2; exit 1; }
+    grep -qx 'enabled=0' "$proc/status" && grep -qx 'audit_enabled=0' "$proc/status" || {
+      echo 'Refusing to change rules of an active engine.' >&2; exit 1;
+    }
+    # procfs accepts complete commands per write. Avoid arbitrary cat chunks.
+    while IFS= read -r line; do
+      if ! printf '%s\n' "$line" > "$proc/rules"; then
+        printf 'abort\n' > "$proc/rules" || true
+        exit 1
+      fi
+    done < /usr/share/airoha-dpi-lab/audit.rules
+    cat "$proc/status"
+    ;;
+  *)
+    echo 'Usage: airoha-dpi-lab [status|load-rules]' >&2; exit 2
+    ;;
+esac
