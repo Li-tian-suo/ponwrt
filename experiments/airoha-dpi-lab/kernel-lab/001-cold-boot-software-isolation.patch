@@ -1,0 +1,88 @@
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -16,6 +16,13 @@
+ 
+ static DEFINE_MUTEX(flowtable_lock);
+ static LIST_HEAD(flowtables);
++
++/* Cold-boot lab isolation: no live transition or automatic activation.
++ * This parameter is set at module load / boot and is read-only afterwards.
++ */
++static bool dpi_sw_test;
++module_param(dpi_sw_test, bool, 0444);
++MODULE_PARM_DESC(dpi_sw_test, "Reject flowtable creation for a cold-boot DPI software-only lab");
+ 
+ static void
+ flow_offload_fill_dir(struct flow_offload *flow,
+@@ -747,6 +754,10 @@
+ {
+ 	int err;
+ 
++	/* Before hash allocation, delayed work or list registration. */
++	if (dpi_sw_test)
++		return -EBUSY;
++
+ 	INIT_DELAYED_WORK(&flowtable->gc_work, nf_flow_offload_work_gc);
+ 	flow_block_init(&flowtable->flow_block);
+ 	init_rwsem(&flowtable->flow_block_lock);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/airoha-eth.h>
++#include <linux/moduleparam.h>
+ #include <linux/if_vlan.h>
+ #include <linux/ip.h>
+ #include <linux/jhash.h>
+@@ -30,6 +31,13 @@
+  */
+ DEFINE_MUTEX(flow_offload_mutex);
+ static DEFINE_SPINLOCK(ppe_lock);
++
++/* Independent cold-boot lab gate. Ethernet, QDMA and unrelated WED
++ * functions remain available; no PPE flow installation is admitted.
++ */
++static bool dpi_sw_test;
++module_param(dpi_sw_test, bool, 0444);
++MODULE_PARM_DESC(dpi_sw_test, "Reject PPE flow learning/binding in a cold-boot DPI software-only lab");
+ 
+ static void airoha_intra_evict(struct airoha_ppe *ppe, u32 hash);
+ static void airoha_intra_nf_replace(struct airoha_ppe *ppe,
+@@ -1251,6 +1259,8 @@
+ 	u32 index, state;
+ 	u16 now;
+ 
++	if (dpi_sw_test)
++		return;
+ 	spin_lock_bh(&ppe_lock);
+ 	if (ppe->intra_stopping || !READ_ONCE(ppe->hw_initialized))
+ 		goto unlock;
+@@ -1967,6 +1977,8 @@
+ 	u32 bucket;
+ 	u8 dir;
+ 
++	if (dpi_sw_test)
++		return;
+ 	spin_lock_bh(&ppe_lock);
+ 	ppe->intra_observed++;
+ 	if (ppe->intra_stopping || !ppe->hw_initialized ||
+@@ -2105,6 +2117,8 @@
+ 	unsigned int dir;
+ 
+ 	lockdep_assert_held(&ppe_lock);
++	if (dpi_sw_test)
++		return false;
+ 	if (fin && slot->owner == AIROHA_PPE_SLOT_OWNER_INTRA) {
+ 		flow = slot->intra;
+ 		if (flow->key.protocol != IPPROTO_TCP)
+@@ -2352,6 +2366,9 @@
+ 	int err, i, offload_type;
+ 	u16 addr_type = 0;
+ 
++	/* Direct TC flower and WED callbacks also arrive here. */
++	if (dpi_sw_test)
++		return -EBUSY;
+ 	if (rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+ 			      airoha_flow_table_params))
+ 		return -EEXIST;
