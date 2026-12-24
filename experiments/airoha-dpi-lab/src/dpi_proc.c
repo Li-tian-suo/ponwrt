@@ -1175,7 +1175,7 @@ int dpi_proc_init(void)
 	    !proc_create("rules", 0200, dpi_proc_dir, &rules_fops) ||
 	    !proc_create("reclassify", 0200, dpi_proc_dir, &reclassify_fops) ||
 	    !proc_create("blocked_macs", 0600, dpi_proc_dir, &blocked_macs_fops)) {
-		remove_proc_subtree("rtl9617c_dpi", NULL);
+		proc_remove(dpi_proc_dir);
 		dpi_proc_dir = NULL;
 		return -ENOMEM;
 	}
@@ -1185,7 +1185,7 @@ int dpi_proc_init(void)
 void dpi_proc_exit(void)
 {
 	if (dpi_proc_dir) {
-		remove_proc_subtree("rtl9617c_dpi", NULL);
+		proc_remove(dpi_proc_dir);
 		dpi_proc_dir = NULL;
 	}
 
