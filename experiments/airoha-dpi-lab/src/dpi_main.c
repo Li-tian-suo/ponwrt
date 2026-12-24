@@ -1714,7 +1714,32 @@ static unsigned int dpi_dns_local_in_hook(void *priv, struct sk_buff *skb,
 	return NF_ACCEPT;
 }
 
-static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
+#ifdef DPI_RATE_SHADOW
+#include "dpi_rate_shadow.h"
+#endif
+
+/* Flow -> apps -> private-state (apps lock is released before state).
+ * Use the actual L7 match, never the reusable cached slot as identity.
+ * Staged rollback only frees slots added after the active ruleset.
+ */
+static void dpi_record_ct_identity(struct nf_conn *ct, const struct dpi_match_result *res,
+				   u32 gen)
+{
+	char id[DPI_APP_ID_LEN] = {0};
+	u16 slot = res->app_slot;
+
+	if (!res->matched || !slot || slot >= DPI_MAX_APPS ||
+	    gen != dpi_active_gen || !gen)
+		return;
+	spin_lock_bh(&dpi_apps_lock);
+	if (dpi_apps && slot <= dpi_app_count)
+		memcpy(id, dpi_apps[slot].app_id, sizeof(id));
+	spin_unlock_bh(&dpi_apps_lock);
+	if (id[0])
+		dpi_ct_identity_set(ct, id, res->source, gen);
+}
+
+static unsigned int dpi_classify_forward(void *priv, struct sk_buff *skb,
 				     const struct nf_hook_state *state)
 {
 	enum ip_conntrack_info ctinfo;
@@ -2628,6 +2653,10 @@ static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
 		 * dpi_rebind_flows_ruleset() and dpi_forward_hook() are strictly
 		 * serialized on DPI_MARK_DONE transitions (state lock).
 		 */
+		if (!rs_stale && !out_blocked && !is_exempt && !is_manual_flow &&
+		    out_app == res.app_slot && out_src == res.source &&
+		    !(mark & (DPI_MARK_MANUAL | DPI_MARK_EXEMPT)))
+			dpi_record_ct_identity(ct, &res, rs_gen);
 		if (out_blocked) {
 			dpi_ct_mark_update(ct, DPI_MARK_BLOCKED_VAL(READ_ONCE(dpi_block_epoch)),
 					   DPI_MARK_BLOCKED_MASK);
@@ -2704,6 +2733,22 @@ static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
 	return NF_ACCEPT;
 }
 
+static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
+				     const struct nf_hook_state *state)
+{
+	unsigned int verdict = dpi_classify_forward(priv, skb, state);
+
+#ifdef DPI_RATE_SHADOW
+	/* One observation per accepted invocation, including DONE fast paths.
+	 * Never change the classifier verdict, even if the dry-run would drop.
+	 */
+	if (verdict == NF_ACCEPT && !smp_load_acquire(&dpi_policy_transition) &&
+	    (READ_ONCE(dpi_cfg.enabled) || READ_ONCE(dpi_cfg.audit_enabled)))
+		dpi_rate_shadow_observe(skb, state, READ_ONCE(dpi_active_gen));
+#endif
+	return verdict;
+}
+
 static const struct nf_hook_ops dpi_nf_hooks[] = {
 	{
 		.hook = dpi_forward_hook,
@@ -2771,6 +2816,11 @@ static int __init airoha_dpi_init(void)
 	u32 i;
 	int ret;
 
+#ifdef DPI_RATE_SHADOW
+	ret = dpi_rate_shadow_init();
+	if (ret)
+		return ret;
+#endif
 	dpi_hash_seed = get_random_u32();
 	for (i = 0; i < DPI_FLOW_HASH_BUCKETS; i++) {
 		INIT_HLIST_HEAD(&dpi_flow_ht[i]);

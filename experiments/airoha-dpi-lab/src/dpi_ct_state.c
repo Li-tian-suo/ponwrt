@@ -15,6 +15,10 @@ struct dpi_ct_state {
 	struct hlist_node node;
 	struct nf_conn *ct;
 	u32 bits;
+	u32 app_gen;
+	u8 app_source;
+	bool app_ambiguous;
+	char app_id[DPI_APP_ID_LEN];
 };
 static DEFINE_HASHTABLE(dpi_ct_state_ht, DPI_CT_STATE_HASH_BITS);
 static DEFINE_SPINLOCK(dpi_ct_state_lock);
@@ -86,6 +90,75 @@ void dpi_ct_mark_update(struct nf_conn *ct, u32 set_bits, u32 clear_bits)
 	spin_unlock_bh(&dpi_ct_state_lock);
 }
 
+/* Only fresh, named L7 evidence is eligible. No port or protocol
+ * fallbacks, generic traffic classes, or manual CoS assignments.
+ * Caller serializes against ruleset publication via dpi_flow_lock.
+ * Conflicting named evidence makes the CT ambiguous until a new policy
+ * generation; a later match must not silently erase that ambiguity.
+ */
+void dpi_ct_identity_set(struct nf_conn *ct, const char *id, u8 source, u32 gen)
+{
+	struct dpi_ct_state *st;
+	size_t len;
+
+	if (!dpi_ct_supported_zone(ct) || nf_ct_is_dying(ct) || !gen ||
+	    !id || !id[0])
+		return;
+	if (source != DPI_SRC_TLS_SNI && source != DPI_SRC_QUIC_SNI &&
+	    source != DPI_SRC_HTTP_HOST && source != DPI_SRC_OAF_BYTES)
+		return;
+	len = strnlen(id, DPI_APP_ID_LEN);
+	if (len >= DPI_APP_ID_LEN)
+		return;
+	spin_lock_bh(&dpi_ct_state_lock);
+	st = dpi_ct_state_find_locked(ct);
+	if (!st || nf_ct_is_dying(ct))
+		goto out;
+	if (st->app_gen != gen) {
+		st->app_id[0] = 0;
+		st->app_ambiguous = false;
+		st->app_gen = gen;
+	}
+	if (st->app_ambiguous)
+		goto out;
+	if (st->app_id[0] && strcmp(st->app_id, id)) {
+		st->app_id[0] = 0;
+		st->app_ambiguous = true;
+		goto out;
+	}
+	memcpy(st->app_id, id, len + 1);
+	st->app_source = source;
+out:
+	spin_unlock_bh(&dpi_ct_state_lock);
+}
+
+/* Read without admitting/allocating a CT. Unknown, stale, ambiguous,
+ * blocked, manual and exempt traffic is deliberately not charged.
+ */
+bool dpi_ct_identity_get(struct nf_conn *ct, u32 gen, char id[DPI_APP_ID_LEN],
+			 u8 *source)
+{
+	struct dpi_ct_state *st;
+	bool ok = false;
+
+	id[0] = 0;
+	*source = DPI_SRC_NONE;
+	if (!dpi_ct_supported_zone(ct) || nf_ct_is_dying(ct) || !gen)
+		return false;
+	spin_lock_bh(&dpi_ct_state_lock);
+	st = dpi_ct_state_find_locked(ct);
+	if (st && !nf_ct_is_dying(ct) && st->app_gen == gen &&
+	    st->app_id[0] && !st->app_ambiguous &&
+	    !dpi_ct_is_blocked_mark(st->bits) &&
+	    !(st->bits & (DPI_MARK_MANUAL | DPI_MARK_EXEMPT))) {
+		memcpy(id, st->app_id, DPI_APP_ID_LEN);
+		*source = st->app_source;
+		ok = true;
+	}
+	spin_unlock_bh(&dpi_ct_state_lock);
+	return ok;
+}
+
 /* Called under the existing flow/rules transition lock. Sweep only our
  * entries instead of taking netfilter bucket locks or touching other marks.
  */
@@ -95,6 +168,13 @@ void dpi_ct_state_sweep(u8 epoch, bool keep_blocked, bool clear_done)
 	unsigned int bkt;
 	spin_lock_bh(&dpi_ct_state_lock);
 	hash_for_each(dpi_ct_state_ht, bkt, st, node) {
+		/* Even at generation wrap, no old label may be used as new
+		 * evidence. Require a fresh L7 match after policy transitions.
+		 */
+		st->app_gen = 0;
+		st->app_id[0] = 0;
+		st->app_source = DPI_SRC_NONE;
+		st->app_ambiguous = false;
 		if (dpi_ct_is_blocked_mark(st->bits)) {
 			/* An evicted flow lost its classification evidence. A partial
 			 * removal cannot prove it is now allowed. Restamp unresolved

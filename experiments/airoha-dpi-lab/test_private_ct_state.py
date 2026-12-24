@@ -19,13 +19,14 @@ assert 'nf_conntrack_get(&ct->ct_general);' in state
 assert 'nf_ct_put(st->ct);' in state
 assert state.count('kzalloc(')==1
 state=re.sub(r'^#include.*$', '',state,flags=re.M).replace('#define DPI_CT_STATE_CAP 16384U','#define DPI_CT_STATE_CAP 4U')
-bits=header[header.index('#define DPI_MARK_MASK'):header.index('enum dpi_source_kind')]
+bits=header[header.index('#define DPI_MARK_MASK'):header.index('#define DPI_APP_NAME_LEN')]
 mock=r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 typedef uint32_t u32;
 typedef uint8_t u8;
 typedef uint64_t u64;
@@ -71,6 +72,7 @@ int main(void) {
  c={{1},false,false,true,0x11111111}, d={{1},true,false,true,0x22222222},
  e={{1},true,false,true,0x33333333}, foreign={{1},true,false,false,0}, dying={{1},true,true,true,0};
  u32 bits=123;
+ char app[DPI_APP_ID_LEN]; u8 source;
  assert(!dpi_ct_state_admit(NULL,&bits)&&bits==0);
  assert(!dpi_ct_state_admit(&foreign,&bits));
  assert(!dpi_ct_state_admit(&dying,&bits));
@@ -81,6 +83,32 @@ int main(void) {
  assert(dpi_ct_state_admit(&a,&bits)&&bits==DPI_MARK_BLOCKED_VAL(3)&&a.ct_general.use==2);
  assert(a.shared_mark==0xdeadbeef);
  assert(dpi_ct_state_admit(&b,&bits)&&bits==0&&b.ct_general.use==2);
+ assert(!dpi_ct_identity_get(&b,1,app,&source));
+ dpi_ct_identity_set(&b,"qq",DPI_SRC_PORT_SIG,1);
+ assert(!dpi_ct_identity_get(&b,1,app,&source));
+ dpi_ct_identity_set(&b,"qq",DPI_SRC_TLS_SNI,1);
+ assert(dpi_ct_identity_get(&b,1,app,&source)&&!strcmp(app,"qq")&&source==DPI_SRC_TLS_SNI);
+ assert(!dpi_ct_identity_get(&b,2,app,&source)&&!app[0]&&source==DPI_SRC_NONE);
+ assert(!dpi_ct_identity_get(&a,1,app,&source)); /* distinct CT */
+ dpi_ct_mark_update(&b,DPI_MARK_MANUAL,0);
+ assert(!dpi_ct_identity_get(&b,1,app,&source));
+ dpi_ct_mark_update(&b,0,DPI_MARK_MANUAL);
+ assert(dpi_ct_identity_get(&b,1,app,&source));
+ dpi_ct_identity_set(&b,"qq",DPI_SRC_HTTP_HOST,1);
+ assert(dpi_ct_identity_get(&b,1,app,&source)&&source==DPI_SRC_HTTP_HOST);
+ dpi_ct_identity_set(&b,"wechat",DPI_SRC_OAF_BYTES,1);
+ assert(!dpi_ct_identity_get(&b,1,app,&source));
+ dpi_ct_identity_set(&b,"qq",DPI_SRC_TLS_SNI,1);
+ assert(!dpi_ct_identity_get(&b,1,app,&source)); /* sticky ambiguity */
+ dpi_ct_identity_set(&b,"different",DPI_SRC_QUIC_SNI,2);
+ assert(dpi_ct_identity_get(&b,2,app,&source)&&!strcmp(app,"different"));
+ dpi_ct_identity_set(&b,"01234567890123456789012345678901",DPI_SRC_TLS_SNI,2);
+ assert(dpi_ct_identity_get(&b,2,app,&source)&&!strcmp(app,"different"));
+ dpi_ct_mark_update(&b,DPI_MARK_EXEMPT,0);
+ assert(!dpi_ct_identity_get(&b,2,app,&source));
+ dpi_ct_mark_update(&b,0,DPI_MARK_EXEMPT);
+ dpi_ct_identity_set(&a,"qq",DPI_SRC_TLS_SNI,1);
+ assert(!dpi_ct_identity_get(&a,1,app,&source)); /* block wins */
  assert(dpi_ct_state_admit(&c,&bits)&&bits==0);
  assert(dpi_ct_state_admit(&d,&bits)&&bits==0&&dpi_ct_state_entries()==4);
  assert(!dpi_ct_state_admit(&e,&bits)&&e.ct_general.use==1);
@@ -88,6 +116,7 @@ int main(void) {
  dpi_ct_state_reap(false);assert(dpi_ct_state_entries()==4); /* no live eviction */
  assert(dpi_ct_state_admit(&a,&bits)&&dpi_ct_blocked_epoch(bits)==3);
  dpi_ct_state_sweep(3,true,true);
+ assert(!dpi_ct_identity_get(&b,2,app,&source)); /* invalidated despite same gen */
  assert(dpi_ct_state_admit(&a,&bits)&&dpi_ct_blocked_epoch(bits)==3);
  dpi_ct_mark_update(&b,DPI_MARK_DONE|DPI_MARK_COS_VALID,0);
  dpi_ct_state_sweep(4,true,true);

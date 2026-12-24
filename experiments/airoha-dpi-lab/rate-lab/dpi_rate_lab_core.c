@@ -199,7 +199,7 @@ int dpi_rate_charge_metadata(u32 len, u32 hdr, u32 gso_size, u32 reported_segs,
 	return 0;
 }
 
-#ifndef DPI_RATE_LAB_USER
+#if !defined(DPI_RATE_LAB_USER) && !defined(DPI_RATE_SHADOW)
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Offline DPI rate backend experiment, no hooks or activation interface");
 #endif

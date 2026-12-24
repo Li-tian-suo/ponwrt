@@ -414,6 +414,8 @@ void dpi_flow_bind_ct_alt_locked(struct dpi_flow_entry *fe, const struct nf_conn
 u32 dpi_tuple_hash(const struct dpi_tuple_key *key);
 bool dpi_ct_supported_zone(const struct nf_conn *ct);
 bool dpi_ct_state_admit(struct nf_conn *ct, u32 *bits);
+void dpi_ct_identity_set(struct nf_conn *ct, const char *id, u8 source, u32 gen);
+bool dpi_ct_identity_get(struct nf_conn *ct, u32 gen, char id[DPI_APP_ID_LEN], u8 *source);
 void dpi_ct_state_sweep(u8 epoch, bool keep_blocked, bool clear_done);
 void dpi_policy_transition_begin(void);
 void dpi_policy_transition_end(void);

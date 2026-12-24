@@ -15,6 +15,9 @@
 #include <net/netfilter/nf_conntrack_zones.h>
 #include <net/netfilter/nf_flow_table.h>
 #include "rtl9617c-dpi.h"
+#ifdef DPI_RATE_SHADOW
+#include "dpi_rate_shadow.h"
+#endif
 
 static struct proc_dir_entry *dpi_proc_dir;
 static struct dpi_ruleset *staged_rs;
@@ -181,6 +184,9 @@ static int status_show(struct seq_file *m, void *v)
 	seq_printf(m, "manual_overrides=%lld\n", atomic64_read(&dpi_st.manual_overrides));
 	seq_printf(m, "private_state_entries=%u\n", dpi_ct_state_entries());
 	seq_printf(m, "private_state_admission_failures=%llu\n", (unsigned long long)dpi_ct_state_dropped_admissions());
+#ifdef DPI_RATE_SHADOW
+	dpi_rate_shadow_stats(m);
+#endif
 	seq_printf(m, "audit_events=%lld\n", atomic64_read(&dpi_st.audit_events));
 	seq_printf(m, "block_supported=1\n");
 	seq_printf(m, "mac_block_supported=1\n");

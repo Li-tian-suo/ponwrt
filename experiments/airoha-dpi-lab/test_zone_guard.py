@@ -6,7 +6,7 @@ s=(p/"src/dpi_main.c").read_text()
 guard=re.search(r"bool dpi_ct_supported_zone\(.*?\n\}",s,re.S).group(0)
 assert "nf_ct_zone_id(zone, IP_CT_DIR_ORIGINAL)" in guard
 assert "nf_ct_zone_id(zone, IP_CT_DIR_REPLY)" in guard
-for signature in ["static unsigned int dpi_forward_hook", "static unsigned int dpi_dns_local_in_hook"]:
+for signature in ["static unsigned int dpi_classify_forward", "static unsigned int dpi_dns_local_in_hook"]:
     a=s.index(signature); b=s.index("\n}",a)
     assert "dpi_ct_supported_zone(ct)" in s[a:b],signature
 mock=r"""

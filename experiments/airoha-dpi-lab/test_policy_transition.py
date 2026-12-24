@@ -19,7 +19,7 @@ commit=between('if (strcmp(cmd, "commit") == 0)',"/* bgrp",proc)
 ordered(commit,"dpi_policy_transition_begin()","dpi_commit_app_metadata(new_rs)","rcu_assign_pointer(dpi_active_rs, new_rs)","dpi_rebind_flows_ruleset(old, new_rs)","dpi_policy_transition_end()","call_rcu")
 mac=between("void dpi_set_blocked_macs","u32 dpi_tuple_hash",main)
 ordered(mac,"dpi_policy_transition_begin()","dpi_ruleset_has_blocks(rcu_dereference(dpi_active_rs))","spin_lock_bh(&dpi_flow_lock)","dpi_ct_state_sweep(cur_epoch, rule_blocks || new_has_macs","spin_unlock_bh(&dpi_flow_lock)","nf_flow_table_cleanup(NULL)","dpi_policy_transition_end()")
-hook=between("static unsigned int dpi_forward_hook","static const struct nf_hook_ops",main)
+hook=between("static unsigned int dpi_classify_forward","static const struct nf_hook_ops",main)
 ordered(hook,"dpi_ct_supported_zone(ct)","smp_load_acquire(&dpi_policy_transition)","return NF_DROP;","dpi_ct_state_admit(ct, &mark)")
 block=between("if (unlikely(dpi_ct_is_blocked_mark(mark)))","/* Fast per-device MAC",hook)
 assert "return NF_DROP;" in block
