@@ -89,15 +89,22 @@ void dpi_ct_mark_update(struct nf_conn *ct, u32 set_bits, u32 clear_bits)
 /* Called under the existing flow/rules transition lock. Sweep only our
  * entries instead of taking netfilter bucket locks or touching other marks.
  */
-void dpi_ct_state_sweep(u8 epoch, bool clear_stale, bool clear_done)
+void dpi_ct_state_sweep(u8 epoch, bool keep_blocked, bool clear_done)
 {
 	struct dpi_ct_state *st;
 	unsigned int bkt;
 	spin_lock_bh(&dpi_ct_state_lock);
 	hash_for_each(dpi_ct_state_ht, bkt, st, node) {
-		if (clear_stale && dpi_ct_is_blocked_mark(st->bits) &&
-		    dpi_ct_blocked_epoch(st->bits) != epoch)
+		if (dpi_ct_is_blocked_mark(st->bits)) {
+			/* An evicted flow lost its classification evidence. A partial
+			 * removal cannot prove it is now allowed. Restamp unresolved
+			 * blocks (including epoch wrap) until ALL blocking policies
+			 * are removed or the CT is explicitly re-evaluated/replaced.
+			 */
 			st->bits &= ~DPI_MARK_BLOCKED_MASK;
+			if (keep_blocked)
+				st->bits |= DPI_MARK_BLOCKED_VAL(epoch);
+		}
 		if (clear_done)
 			st->bits &= ~DPI_MARK_DONE;
 	}

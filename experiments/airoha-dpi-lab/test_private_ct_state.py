@@ -91,6 +91,17 @@ int main(void) {
  assert(dpi_ct_state_admit(&a,&bits)&&dpi_ct_blocked_epoch(bits)==3);
  dpi_ct_mark_update(&b,DPI_MARK_DONE|DPI_MARK_COS_VALID,0);
  dpi_ct_state_sweep(4,true,true);
+ assert(dpi_ct_state_admit(&a,&bits)&&dpi_ct_blocked_epoch(bits)==4);
+ assert(dpi_ct_state_admit(&b,&bits)&&bits==DPI_MARK_COS_VALID);
+ /* Multiple partial removals and epoch wrap cannot unblock a live CT. */
+ for (u8 ep=5; ep<=7; ep++) {
+  dpi_ct_state_sweep(ep,true,true);
+  assert(dpi_ct_state_admit(&a,&bits)&&dpi_ct_blocked_epoch(bits)==ep);
+ }
+ dpi_ct_state_sweep(1,true,false);
+ assert(dpi_ct_state_admit(&a,&bits)&&dpi_ct_blocked_epoch(bits)==1);
+ /* Full policy removal releases unresolved state, leaving unrelated CoS. */
+ dpi_ct_state_sweep(2,false,true);
  assert(dpi_ct_state_admit(&a,&bits)&&bits==0);
  assert(dpi_ct_state_admit(&b,&bits)&&bits==DPI_MARK_COS_VALID);
  /* An unconfirmed reference held by a packet/flow is retained. After its
@@ -112,4 +123,4 @@ with tempfile.TemporaryDirectory(prefix='dpi-private-state-') as tmp:
     f.write_text(mock+bits+state+test)
     subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror',str(f),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
-print('Private CT state capacity, identity, mask isolation, epoch sweep, GC, OOM and teardown: 26 assertions PASS')
+print('Private CT state capacity, identity, mask isolation, epoch sweep, GC, OOM and teardown: partial removal and epoch wrap assertions PASS')

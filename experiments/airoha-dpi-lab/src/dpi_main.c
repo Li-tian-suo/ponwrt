@@ -49,6 +49,25 @@ struct dpi_config dpi_cfg = {
 struct dpi_stats dpi_st;
 struct dpi_ruleset __rcu *dpi_active_rs;
 DEFINE_MUTEX(dpi_rules_lock);
+/* Serialize process-context policy changes. While the software forward
+ * transition is in progress, new tracked packets drop and old hook readers
+ * drain before publication. Does NOT stop pre-existing hardware offload.
+ */
+static DEFINE_MUTEX(dpi_policy_lock);
+static bool dpi_policy_transition;
+
+void dpi_policy_transition_begin(void)
+{
+	mutex_lock(&dpi_policy_lock);
+	smp_store_release(&dpi_policy_transition, true);
+	synchronize_net();
+}
+
+void dpi_policy_transition_end(void)
+{
+	smp_store_release(&dpi_policy_transition, false);
+	mutex_unlock(&dpi_policy_lock);
+}
 
 DEFINE_SPINLOCK(dpi_apps_lock);
 struct dpi_app_stat *dpi_apps;
@@ -597,7 +616,6 @@ void dpi_rebind_flows_ruleset(const struct dpi_ruleset *old_rs,
 			      const struct dpi_ruleset *rs)
 {
 	bool blocks_removed;
-	bool old_had_blocks;
 	bool new_has_blocks;
 	u8 cur_epoch;
 	u32 bkt, i;
@@ -605,7 +623,6 @@ void dpi_rebind_flows_ruleset(const struct dpi_ruleset *old_rs,
 	if (!rs)
 		return;
 
-	old_had_blocks = dpi_ruleset_has_blocks(old_rs);
 	new_has_blocks = dpi_ruleset_has_blocks(rs);
 	blocks_removed = dpi_ruleset_removed_blocks(old_rs, rs);
 
@@ -843,9 +860,11 @@ void dpi_rebind_flows_ruleset(const struct dpi_ruleset *old_rs,
 		}
 	}
 	/* State sweep shares the flow transition lock; no conntrack table walk. */
-	if (blocks_removed || (!old_had_blocks && new_has_blocks))
-		dpi_ct_state_sweep(cur_epoch, blocks_removed,
-				   !old_had_blocks && new_has_blocks);
+	/* Invalidate private DONE after every new blocking ruleset, not only
+	 * the first block. A re-evaluated cached flow may be finalized again.
+	 */
+	dpi_ct_state_sweep(cur_epoch, new_has_blocks || dpi_blocked_mac_count,
+			   new_has_blocks);
 	spin_unlock_bh(&dpi_flow_lock);
 }
 
@@ -872,15 +891,19 @@ void dpi_set_blocked_macs(const u8 (*macs)[6], u32 count)
 	struct dpi_blocked_mac_entry next[DPI_MAX_BLOCKED_MACS];
 	u32 next_cnt = 0;
 	u32 i, j, bkt;
-	bool old_had_macs, new_has_macs;
+	bool new_has_macs;
+	bool rule_blocks;
 	bool any_added = false, any_removed = false;
 	u8 cur_epoch;
 
 	if (count > DPI_MAX_BLOCKED_MACS)
 		count = DPI_MAX_BLOCKED_MACS;
 
+	dpi_policy_transition_begin();
+	rcu_read_lock();
+	rule_blocks = dpi_ruleset_has_blocks(rcu_dereference(dpi_active_rs));
+	rcu_read_unlock();
 	spin_lock_bh(&dpi_flow_lock);
-	old_had_macs = (dpi_blocked_mac_count > 0);
 	for (i = 0; i < count; i++) {
 		bool dup = false;
 		struct dpi_blocked_mac_entry *prev;
@@ -970,12 +993,13 @@ void dpi_set_blocked_macs(const u8 (*macs)[6], u32 count)
 			}
 		}
 	}
-	if (any_removed || (!old_had_macs && new_has_macs))
-		dpi_ct_state_sweep(cur_epoch, any_removed,
-				   !old_had_macs && new_has_macs);
+	if (any_added || any_removed)
+		dpi_ct_state_sweep(cur_epoch, rule_blocks || new_has_macs,
+				   any_added);
 	spin_unlock_bh(&dpi_flow_lock);
 	if (any_added || any_removed)
 		nf_flow_table_cleanup(NULL);
+	dpi_policy_transition_end();
 }
 
 u32 dpi_tuple_hash(const struct dpi_tuple_key *key)
@@ -1755,6 +1779,12 @@ static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
 	if (ot->dst.protonum != IPPROTO_TCP && ot->dst.protonum != IPPROTO_UDP)
 		return NF_ACCEPT;
 
+	/* The hook runs under the network RCU read-side critical section.
+	 * A writer first publishes the guard and drains old hook readers.
+	 */
+	if (unlikely(smp_load_acquire(&dpi_policy_transition)))
+		return NF_DROP;
+
 	if (!dpi_ct_state_admit(ct, &mark)) {
 		bool enforce;
 
@@ -1768,88 +1798,39 @@ static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
 		rcu_read_unlock();
 		return enforce ? NF_DROP : NF_ACCEPT;
 	}
-	/*
-	 * Persistent O(1) block check via private DPI state (survives dpi_flow_ht eviction
-	 * and clear_flows). Tracked flows update per-app/per-group stats via fe;
-	 * evicted flows stay dropped only while their stamped block epoch matches
-	 * dpi_block_epoch so selective unblocking never blackholes evicted flows.
+	/* The private BLOCKED bit is authoritative even after cache eviction or
+	 * an epoch wrap. Only policy rebind with evidence or a no-policy sweep
+	 * may clear it. A stale packet snapshot may conservatively drop once.
 	 */
 	if (unlikely(dpi_ct_is_blocked_mark(mark))) {
-		bool rs_has_blocks;
-		bool drop_pkt = false;
 		u16 b_app = 0;
 		u8 b_grp = 0;
-		u8 mark_epoch = dpi_ct_blocked_epoch(mark);
 
-		rcu_read_lock();
-		rs = rcu_dereference(dpi_active_rs);
-		rs_has_blocks = dpi_ruleset_has_blocks(rs) || (READ_ONCE(dpi_blocked_mac_count) > 0);
-		rcu_read_unlock();
+		if (dpi_tuple_from_ct(ot, &key)) {
+			struct dpi_flow_entry *bfe;
 
-		if (rs_has_blocks &&
-		    (ot->src.l3num == NFPROTO_IPV4 || ot->src.l3num == NFPROTO_IPV6)) {
-			memset(&key, 0, sizeof(key));
-			key.proto = ot->dst.protonum;
-			key.sport = ot->src.u.all;
-			key.dport = ot->dst.u.all;
-			if (ot->src.l3num == NFPROTO_IPV4) {
-				key.family = AF_INET;
-				key.ip.v4.src = ot->src.u3.ip;
-				key.ip.v4.dst = ot->dst.u3.ip;
-			} else {
-				key.family = AF_INET6;
-				key.ip.v6.src = ot->src.u3.in6;
-				key.ip.v6.dst = ot->dst.u3.in6;
-			}
 			khash = dpi_tuple_hash(&key);
-
 			spin_lock_bh(&dpi_flow_lock);
-			{
-				struct dpi_flow_entry *bfe = dpi_flow_lookup_locked(&key, khash, ct);
-				u8 cur_epoch = READ_ONCE(dpi_block_epoch);
-
-				if (bfe) {
-					if (bfe->flags & DPI_FFLAG_ANY_BLOCKED) {
-						bfe->pkts++;
-						bfe->bytes += skb->len;
-						bfe->last_jiffies = jiffies;
-						b_app = bfe->app_slot;
-						b_grp = bfe->audit_grp;
-						if ((bfe->flags & DPI_FFLAG_MAC_BLOCKED) && bfe->has_mac) {
-							struct dpi_blocked_mac_entry *bm =
-								dpi_find_blocked_mac_locked(bfe->lan_mac);
-							if (bm) {
-								bm->blocked_pkts++;
-								bm->blocked_bytes += skb->len;
-							}
-						}
-						drop_pkt = true;
-						if (mark_epoch != cur_epoch)
-							dpi_ct_mark_update(ct,
-									   DPI_MARK_BLOCKED_VAL(cur_epoch),
-									   DPI_MARK_BLOCKED_MASK);
-					} else {
-						dpi_ct_mark_update(ct, 0, DPI_MARK_BLOCKED_MASK);
-						mark &= ~DPI_MARK_BLOCKED_MASK;
+			bfe = dpi_flow_lookup_locked(&key, khash, ct);
+			if (bfe && (bfe->flags & DPI_FFLAG_ANY_BLOCKED)) {
+				bfe->pkts++;
+				bfe->bytes += skb->len;
+				bfe->last_jiffies = jiffies;
+				b_app = bfe->app_slot;
+				b_grp = bfe->audit_grp;
+				if ((bfe->flags & DPI_FFLAG_MAC_BLOCKED) && bfe->has_mac) {
+					struct dpi_blocked_mac_entry *bm =
+						dpi_find_blocked_mac_locked(bfe->lan_mac);
+					if (bm) {
+						bm->blocked_pkts++;
+						bm->blocked_bytes += skb->len;
 					}
-				} else if (mark_epoch == cur_epoch) {
-					drop_pkt = true;
-				} else {
-					/* Block rule removed since eviction: clear stale mark & re-evaluate */
-					dpi_ct_mark_update(ct, 0, DPI_MARK_BLOCKED_MASK);
-					mark &= ~DPI_MARK_BLOCKED_MASK;
 				}
 			}
 			spin_unlock_bh(&dpi_flow_lock);
-		} else {
-			dpi_ct_mark_update(ct, 0, DPI_MARK_BLOCKED_MASK);
-			mark &= ~DPI_MARK_BLOCKED_MASK;
 		}
-
-		if (drop_pkt) {
-			dpi_record_block(b_app, b_grp, skb->len, false);
-			return NF_DROP;
-		}
+		dpi_record_block(b_app, b_grp, skb->len, false);
+		return NF_DROP;
 	}
 
 	/* Fast per-device MAC silent-blackhole check (zero overhead when no MACs blocked) */

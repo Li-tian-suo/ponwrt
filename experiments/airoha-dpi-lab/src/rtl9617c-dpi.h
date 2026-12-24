@@ -30,8 +30,8 @@ struct nf_conn;
  * DPI_MARK_DONE=0, DPI_MARK_COS_VALID=0, COS_BITS=epoch (1..7).
  * Disjoint from all valid CoS marks (which require DPI_MARK_COS_VALID=1),
  * unclassified private state (COS_BITS=0).
- * Cycling epoch 1..7 when any block rule is removed prevents evicted flows
- * from being permanently blackholed after selective unblocking.
+ * Epoch is an internal stamp, not permission to unblock. Evicted
+ * blocked connections retain the block while any policy remains.
  */
 #define DPI_MARK_BLOCKED_MASK	(DPI_MARK_DONE | DPI_MARK_COS_VALID | DPI_MARK_COS_MASK)
 #define DPI_MARK_BLOCKED_VAL(ep) (((u32)((ep) & 0x7U)) << DPI_MARK_COS_SHIFT)
@@ -414,7 +414,9 @@ void dpi_flow_bind_ct_alt_locked(struct dpi_flow_entry *fe, const struct nf_conn
 u32 dpi_tuple_hash(const struct dpi_tuple_key *key);
 bool dpi_ct_supported_zone(const struct nf_conn *ct);
 bool dpi_ct_state_admit(struct nf_conn *ct, u32 *bits);
-void dpi_ct_state_sweep(u8 epoch, bool clear_stale, bool clear_done);
+void dpi_ct_state_sweep(u8 epoch, bool keep_blocked, bool clear_done);
+void dpi_policy_transition_begin(void);
+void dpi_policy_transition_end(void);
 void dpi_ct_state_reap(bool all);
 u32 dpi_ct_state_entries(void);
 u64 dpi_ct_state_dropped_admissions(void);

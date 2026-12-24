@@ -453,10 +453,12 @@ static int rules_handle_line(char *line)
 			new_rs->gen = ++commit_gen;
 		old = rcu_dereference_protected(dpi_active_rs,
 						lockdep_is_held(&dpi_rules_lock));
+		dpi_policy_transition_begin();
 		dpi_commit_app_metadata(new_rs);
 		rcu_assign_pointer(dpi_active_rs, new_rs);
 		staged_rs = NULL;
 		dpi_rebind_flows_ruleset(old, new_rs);
+		dpi_policy_transition_end();
 		if (old)
 			call_rcu(&old->rcu, dpi_ruleset_free_rcu);
 		return 0;
@@ -828,15 +830,6 @@ static ssize_t reclassify_write(struct file *file, const char __user *ubuf,
 		 * dpi_flow_lock so a concurrent ruleset commit cannot race DPI_MARK_DONE.
 		 */
 		{
-			bool rs_has_blocks = false;
-			const struct dpi_ruleset *active_rs;
-
-			rcu_read_lock();
-			active_rs = rcu_dereference(dpi_active_rs);
-			rs_has_blocks = dpi_ruleset_has_blocks(active_rs) ||
-					(READ_ONCE(dpi_blocked_mac_count) > 0);
-			rcu_read_unlock();
-
 			spin_lock_bh(&dpi_flow_lock);
 			{
 				u32 cur_mark = 0;
@@ -844,9 +837,7 @@ static ssize_t reclassify_write(struct file *file, const char __user *ubuf,
 				/* State is already admitted and CT reference held. */
 				if (!dpi_ct_state_admit(ct, &cur_mark))
 					oom_err = true;
-				ct_blocked = rs_has_blocks &&
-					     dpi_ct_is_blocked_mark(cur_mark) &&
-					     (dpi_ct_blocked_epoch(cur_mark) == READ_ONCE(dpi_block_epoch));
+				ct_blocked = dpi_ct_is_blocked_mark(cur_mark);
 				fe = dpi_flow_lookup_locked(&okey, khash, ct);
 				is_blocked = (fe && (fe->flags & DPI_FFLAG_ANY_BLOCKED)) || ct_blocked;
 
