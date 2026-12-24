@@ -275,7 +275,6 @@ jobs:
           kmod-mt7915e kmod-mt7916-firmware wpad-openssl airoha-en7581-mt7916-npu-firmware
           luci-app-nlbwmon nlbwmon luci-app-statistics luci-app-vnstat2 vnstat2
           luci-app-diskman block-mount usbutils usb-modeswitch
-          luci-app-p910nd p910nd printer-support kmod-usb-printer
           fitblk fit-check-sign
           rsync openssh-sftp-server openssh-sftp-client curl ca-bundle
           luci-theme-argon luci-proto-ipv6 ip-full odhcp6c odhcpd-ipv6only
@@ -301,6 +300,9 @@ jobs:
           for guard in ('TDMA_LENGTH_GUARD','PIPELINE_ORDER','TDMA_ENQUEUE_LOCK'):
               settings['CONFIG_AIROHA_MT7916_'+guard] = 'y' if vendor else 'n'
           settings.update({'CONFIG_PACKAGE_'+x:'y' for x in required})
+          # Exclude the print server from Full images; keep all-kmod coverage.
+          excluded = ('luci-app-p910nd', 'p910nd', 'printer-support', 'luci-i18n-p910nd-zh-cn')
+          settings.update({'CONFIG_PACKAGE_'+x:'n' for x in excluded})
           for d in devices:
               settings['CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'+d] = 'y'
           lines = []
@@ -323,6 +325,9 @@ jobs:
           PY
           make defconfig
           cp .config resolved-build.config
+          if grep -E '^CONFIG_PACKAGE_(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^=]+)=[ym]$' .config; then
+            echo '::error::Unexpected printer server package selected'; exit 1
+          fi
           missing=0
           for p in $(cat required-packages.txt); do
             grep -Fxq "CONFIG_PACKAGE_${p}=y" .config || { echo "::error::Required package not built in: $p"; missing=1; }
@@ -498,6 +503,9 @@ jobs:
               manifests=("$dest/ponwrt-airoha-an7581.manifest")
             fi
             for manifest in "${manifests[@]}"; do
+              if grep -Eq '^(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^[:space:]]+)[[:space:]]' "$manifest"; then
+                echo "::error::Unexpected printer server in $manifest"; exit 1
+              fi
               if [[ "$NPU" == ClankerNPU ]]; then
                 awk '$1 == "kmod-mt7915e" && $NF ~ /-r18$/ { ok=1 } END { exit !ok }' "$manifest" || {
                   echo "::error::Expected TX195 mt7915e r18 in $manifest"; exit 1;
