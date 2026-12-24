@@ -267,6 +267,8 @@ static int flows_show(struct seq_file *m, void *v)
 			const char *aname = aname_buf;
 			unsigned int age_s = jiffies_to_msecs(now - fe->last_jiffies) / 1000;
 
+			if (!fe->ct || !nf_ct_is_confirmed(fe->ct) || nf_ct_is_dying(fe->ct))
+				continue;
 			if (dpi_apps && fe->app_slot > 0 && fe->app_slot < DPI_MAX_APPS) {
 				spin_lock(&dpi_apps_lock);
 				if (fe->app_slot <= dpi_app_count) {
@@ -279,7 +281,7 @@ static int flows_show(struct seq_file *m, void *v)
 			}
 
 			if (fe->key.family == AF_INET) {
-				seq_printf(m, "4\t%u\t%pI4\t%u\t%pI4\t%u\t%d\t%s\t%s\t%s\t%s\t%u\t%llu\t%u\t0x%x\t%u\n",
+				seq_printf(m, "4\t%u\t%pI4\t%u\t%pI4\t%u\t%d\t%s\t%s\t%s\t%s\t%u\t%llu\t%u\t0x%x\t%u\t%u\n",
 					   fe->key.proto,
 					   &fe->key.ip.v4.src, ntohs(fe->key.sport),
 					   &fe->key.ip.v4.dst, ntohs(fe->key.dport),
@@ -287,9 +289,9 @@ static int flows_show(struct seq_file *m, void *v)
 					   aid, aname,
 					   fe->host[0] ? fe->host : "-",
 					   fe->pkts, fe->bytes, fe->peak_pps,
-					   fe->flags, age_s);
+					   fe->flags, age_s, nf_ct_get_id(fe->ct));
 			} else {
-				seq_printf(m, "6\t%u\t%pI6c\t%u\t%pI6c\t%u\t%d\t%s\t%s\t%s\t%s\t%u\t%llu\t%u\t0x%x\t%u\n",
+				seq_printf(m, "6\t%u\t%pI6c\t%u\t%pI6c\t%u\t%d\t%s\t%s\t%s\t%s\t%u\t%llu\t%u\t0x%x\t%u\t%u\n",
 					   fe->key.proto,
 					   &fe->key.ip.v6.src, ntohs(fe->key.sport),
 					   &fe->key.ip.v6.dst, ntohs(fe->key.dport),
@@ -297,7 +299,7 @@ static int flows_show(struct seq_file *m, void *v)
 					   aid, aname,
 					   fe->host[0] ? fe->host : "-",
 					   fe->pkts, fe->bytes, fe->peak_pps,
-					   fe->flags, age_s);
+					   fe->flags, age_s, nf_ct_get_id(fe->ct));
 			}
 			emitted++;
 			if (emitted >= DPI_MAX_DUMP_FLOWS)
@@ -836,14 +838,14 @@ static ssize_t reclassify_write(struct file *file, const char __user *ubuf,
 					     dpi_ct_is_blocked_mark(cur_mark) &&
 					     (dpi_ct_blocked_epoch(cur_mark) == READ_ONCE(dpi_block_epoch));
 #endif
-				fe = dpi_flow_lookup_locked(&okey, khash);
+				fe = dpi_flow_lookup_locked(&okey, khash, ct);
 				is_blocked = (fe && (fe->flags & DPI_FFLAG_ANY_BLOCKED)) || ct_blocked;
 
 			if (!is_clear && is_blocked) {
 				/* Never allow reclassify to overwrite or unblock a blocked flow */
 			} else if (!is_clear) {
 				if (!fe)
-					fe = dpi_flow_upsert_locked(&okey, khash);
+					fe = dpi_flow_upsert_locked(&okey, khash, ct);
 				if (!fe) {
 					oom_err = true;
 				} else {

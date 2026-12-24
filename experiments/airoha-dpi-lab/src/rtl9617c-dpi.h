@@ -263,6 +263,8 @@ struct dpi_tuple_key {
 };
 
 struct dpi_flow_entry {
+	struct rcu_head release_rcu;
+	struct nf_conn *ct; /* held reference, not just reusable five-tuple */
 	struct hlist_node hnode;
 	struct hlist_node alt_hnode;
 	struct dpi_tuple_key key;
@@ -406,8 +408,8 @@ void dpi_clear_audit_ring(void);
 void dpi_audit_emit(const struct dpi_tuple_key *key, const u8 *lan_mac,
 		    bool has_mac, u8 cos, u8 source, u8 audit_grp,
 		    u16 app_slot, const char *host, u64 bytes);
-struct dpi_flow_entry *dpi_flow_lookup_locked(const struct dpi_tuple_key *key, u32 hash);
-struct dpi_flow_entry *dpi_flow_upsert_locked(const struct dpi_tuple_key *key, u32 hash);
+struct dpi_flow_entry *dpi_flow_lookup_locked(const struct dpi_tuple_key *key, u32 hash, struct nf_conn *ct);
+struct dpi_flow_entry *dpi_flow_upsert_locked(const struct dpi_tuple_key *key, u32 hash, struct nf_conn *ct);
 void dpi_flow_bind_ct_alt_locked(struct dpi_flow_entry *fe, const struct nf_conn *ct);
 u32 dpi_tuple_hash(const struct dpi_tuple_key *key);
 void dpi_ct_mark_update(struct nf_conn *ct, u32 set_bits, u32 clear_bits);

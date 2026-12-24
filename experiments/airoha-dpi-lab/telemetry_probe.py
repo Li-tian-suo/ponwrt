@@ -22,13 +22,16 @@ def parse_dpi(text):
     apps = defaultdict(set)
     for ln in text.splitlines():
         f = ln.split("\t")
-        if len(f) != 16 or f[8] in ("", "-"):
+        if len(f) != 17 or f[8] in ("", "-"):
             continue
         try:
             key = flow_key(int(f[0]), int(f[1]), f[2], f[3], f[4], f[5])
+            conn_id = int(f[16])
+            if not (0 <= conn_id <= 0xffffffff):
+                continue
         except ValueError:
             continue
-        apps[key].add(f[8])
+        apps[key].add((conn_id, f[8]))
     return {k: next(iter(v)) for k, v in apps.items() if len(v) == 1}
 
 @dataclass(frozen=True)
@@ -92,6 +95,10 @@ def delta(before_dpi, before_ct, after_dpi, after_ct):
         if not a or a != b:
             skipped["unclassified_or_changed"] += 1
             continue
+        conn_id, app = a
+        if conn_id != c.identity[1]:
+            skipped["dpi_conntrack_id_mismatch"] += 1
+            continue
         old_c = prev.get(c.identity)
         if not old_c:
             skipped["identity_changed"] += 1
@@ -100,7 +107,7 @@ def delta(before_dpi, before_ct, after_dpi, after_ct):
         if min(dx,dy) < 0:
             skipped["counter_reset"] += 1
             continue
-        by_app[a][0] += dx
-        by_app[a][1] += dy
+        by_app[app][0] += dx
+        by_app[app][1] += dy
         matched += 1
     return dict(by_app), matched, dict(skipped)

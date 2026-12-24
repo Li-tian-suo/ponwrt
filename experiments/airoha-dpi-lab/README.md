@@ -4,3 +4,5 @@ Only kernel classifier and catalog are carried over. Realtek L3TE/FE callback re
 Defaults: no autoload, classification and audit disabled, no init/hotplug/fw4 edits or logging upon installation. Two APKs are built separately only on experimental workflow input, not inserted into firmware. Kernel ABI must match.
 Direct compilation against AN7581 Linux 6.18.60/GCC 14.4/real Module.symvers passed; no hardware runtime validation. Original ucode compiler produced 378 apps, 879 domain rules and 25 signatures, zero warnings and zero block rules.
 Before enabling: validate conntrack marks, IPv4/IPv6 hooks, fw4/PPE first-packet gating and cleanup, both NPU modes and on-device throughput. No POL2 hardware counters or rate limiting claims. Lab package has no enable actions or Realtek-specific LuCI functions.
+
+Flow telemetry v2 appends conntrack ID as field 17. The lab uses default-zone conntrack only and holds exact connection identity; old tuple-only telemetry is deliberately rejected. The PPE/offload path remains unvalidated.
