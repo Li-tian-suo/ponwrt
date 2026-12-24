@@ -6,6 +6,8 @@ import { board_wlan } from 'wifi.utils';
 const bands_order = [ "60G", "6G", "5G", "2G" ];
 const htmode_order = [ "EHT", "HE", "VHT", "HT" ];
 
+// AN7581 factory defaults; never modify an existing configured radio.
+const an7581_default = index(split(readfile('/etc/openwrt_release') ?? '', '\n'), "DISTRIB_TARGET='airoha/an7581'") >= 0;
 let wlan = board_wlan();
 if (!wlan)
 	exit(0);
@@ -76,7 +78,9 @@ for (let phy_name, phy in wlan) {
 
 		let width = band.max_width;
 		if (band_name == "2G")
-			width = 20;
+			width = an7581_default && width >= 40 ? 40 : 20;
+		else if (an7581_default && band_name == "5G" && band.he && width >= 160)
+			width = 160;
 		else if (width > 80)
 			width = 80;
 
@@ -112,6 +116,8 @@ for (let phy_name, phy in wlan) {
 			num_global_macaddr = wlan.defaults.ssids?.[band_name]?.mac_count;
 		}
 
+		if (an7581_default && (band_name == '2g' || band_name == '5g'))
+			country = 'CN';
 		if (provision_country)
 			country = provision_country;
 
@@ -134,7 +140,7 @@ set ${si}=wifi-iface
 set ${si}.device='${name}'
 set ${si}.network='lan'
 set ${si}.mode='ap'
-set ${si}.ssid='${defaults?.ssid || "ImmortalWrt"}'
+set ${si}.ssid='${an7581_default && (band_name == "2g" || band_name == "5g") ? "AN7581" : (defaults?.ssid || "ImmortalWrt")}'
 set ${si}.encryption='${defaults?.encryption || encryption}'
 set ${si}.key='${defaults?.key || ""}'
 set ${si}.disabled='0'
