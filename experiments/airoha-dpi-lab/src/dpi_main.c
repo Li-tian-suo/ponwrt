@@ -509,6 +509,21 @@ static bool dpi_tuple_from_key(const struct dpi_tuple_key *key,
 	return false;
 }
 
+/* The lab flow key has no netns/zone dimension and every by-key lookup uses
+ * init_net/default zone. Do not classify, aggregate or modify a flow from a
+ * different zone; directional zones must be excluded in BOTH directions.
+ */
+static bool dpi_ct_supported_zone(const struct nf_conn *ct)
+{
+	const struct nf_conntrack_zone *zone;
+
+	if (!ct || nf_ct_net(ct) != &init_net)
+		return false;
+	zone = nf_ct_zone(ct);
+	return nf_ct_zone_id(zone, IP_CT_DIR_ORIGINAL) == NF_CT_DEFAULT_ZONE_ID &&
+	       nf_ct_zone_id(zone, IP_CT_DIR_REPLY) == NF_CT_DEFAULT_ZONE_ID;
+}
+
 static bool dpi_ct_exists_by_key(const struct dpi_tuple_key *key)
 {
 	struct nf_conntrack_tuple tuple;
@@ -637,7 +652,11 @@ static int dpi_ct_rebind_sweep_cb(struct nf_conn *ct, void *data)
 {
 #ifdef CONFIG_NF_CONNTRACK_MARK
 	const struct dpi_ct_sweep_ctx *ctx = data;
-	u32 mark = READ_ONCE(ct->mark);
+	u32 mark;
+
+	if (!dpi_ct_supported_zone(ct))
+		return 0;
+	mark = READ_ONCE(ct->mark);
 
 	if (ctx->clear_stale_blocked && dpi_ct_is_blocked_mark(mark) &&
 	    dpi_ct_blocked_epoch(mark) != ctx->cur_epoch)
@@ -1232,6 +1251,8 @@ void dpi_ct_mark_update(struct nf_conn *ct, u32 set_bits, u32 clear_bits)
 #ifdef CONFIG_NF_CONNTRACK_MARK
 	u32 old, want;
 
+	if (!dpi_ct_supported_zone(ct))
+		return;
 	set_bits &= DPI_MARK_MASK;
 	clear_bits &= DPI_MARK_MASK;
 	old = READ_ONCE(ct->mark);
@@ -1704,6 +1725,8 @@ static bool dpi_dns_should_emit(const struct dpi_tuple_key *key, const char *qna
 static unsigned int dpi_dns_local_in_hook(void *priv, struct sk_buff *skb,
 					  const struct nf_hook_state *state)
 {
+	enum ip_conntrack_info ctinfo;
+	struct nf_conn *ct;
 	u8 proto = 0;
 	u16 sport = 0, dport = 0;
 	size_t pay_len = 0, qlen;
@@ -1714,6 +1737,9 @@ static unsigned int dpi_dns_local_in_hook(void *priv, struct sk_buff *skb,
 	bool has_mac;
 
 	if (!READ_ONCE(dpi_cfg.audit_enabled) || !READ_ONCE(dpi_cfg.audit_dns))
+		return NF_ACCEPT;
+	ct = nf_ct_get(skb, &ctinfo);
+	if (!ct || ctinfo == IP_CT_UNTRACKED || !dpi_ct_supported_zone(ct))
 		return NF_ACCEPT;
 	/* Ignore WAN DNS probes and loopback router-local queries. */
 	if (!state || !state->in || dpi_is_wan_ifname(state->in->name) ||
@@ -1819,7 +1845,7 @@ static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &ctinfo);
-	if (!ct || ctinfo == IP_CT_UNTRACKED)
+	if (!ct || ctinfo == IP_CT_UNTRACKED || !dpi_ct_supported_zone(ct))
 		return NF_ACCEPT;
 
 	ot = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;

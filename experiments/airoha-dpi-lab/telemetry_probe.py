@@ -79,6 +79,11 @@ def delta(before_dpi, before_ct, after_dpi, after_ct):
     matched = 0
     skipped = Counter()
     for c in new:
+        # Kernel classifier deliberately records only default-zone flows.
+        # Do not attribute a uniquely matching non-default-zone conntrack.
+        if c.identity[0] != 0:
+            skipped["unsupported_zone"] += 1
+            continue
         if old_key_counts[c.key] != 1 or new_key_counts[c.key] != 1 or new_ident_counts[c.identity] != 1:
             skipped["ambiguous_or_new"] += 1
             continue

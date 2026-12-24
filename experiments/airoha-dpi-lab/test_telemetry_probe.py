@@ -21,3 +21,6 @@ v6dpi=dpi("2001:db8:0:0:0:0:0:5","2001:db8::6",family=6)
 v6ct=lambda a,b:ct(a,b,ip="2001:db8::5",target="2001:db8::6",reply_dst="2001:db8::5",family=6)
 check("IPv6 canonical tuple",delta(v6dpi,v6ct(1,2),v6dpi,v6ct(6,10))[:2],({"video":[5,8]},1))
 check("no double count",delta(dpi()+"\n"+dpi(),ct(100,200),dpi()+"\n"+dpi(),ct(120,240))[:2],({"video":[20,40]},1))
+
+check("unique nondefault zone never attributed",delta(dpi(),ct(100,200,zone=7),dpi(),ct(120,240,zone=7))[0],{})
+check("zone switches never attributed",delta(dpi(),ct(100,200),dpi(),ct(120,240,zone=7))[0],{})
