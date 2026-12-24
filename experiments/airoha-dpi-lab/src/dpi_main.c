@@ -2740,11 +2740,18 @@ static unsigned int dpi_forward_hook(void *priv, struct sk_buff *skb,
 
 #ifdef DPI_RATE_SHADOW
 	/* One observation per accepted invocation, including DONE fast paths.
-	 * Never change the classifier verdict, even if the dry-run would drop.
+	 * Ordinary shadow never changes the verdict; veth-only lab build may.
 	 */
 	if (verdict == NF_ACCEPT && !smp_load_acquire(&dpi_policy_transition) &&
-	    (READ_ONCE(dpi_cfg.enabled) || READ_ONCE(dpi_cfg.audit_enabled)))
-		dpi_rate_shadow_observe(skb, state, READ_ONCE(dpi_active_gen));
+	    (READ_ONCE(dpi_cfg.enabled) || READ_ONCE(dpi_cfg.audit_enabled))) {
+		bool lab_drop = dpi_rate_shadow_observe(skb, state, READ_ONCE(dpi_active_gen));
+#ifdef DPI_RATE_VETH_TEST
+		if (lab_drop)
+			return NF_DROP;
+#else
+		(void)lab_drop;
+#endif
+	}
 #endif
 	return verdict;
 }

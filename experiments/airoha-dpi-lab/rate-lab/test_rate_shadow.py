@@ -11,7 +11,8 @@ wrapper=main[main.index("static unsigned int dpi_forward_hook("):main.index("sta
 assert wrapper.count("dpi_classify_forward(")==1
 assert wrapper.count("dpi_rate_shadow_observe(")==1
 assert "if (verdict == NF_ACCEPT" in wrapper and "return verdict;" in wrapper
-assert "NF_DROP" not in wrapper
+assert wrapper.count("return NF_DROP;")==1
+assert "#ifdef DPI_RATE_VETH_TEST\n\t\tif (lab_drop)\n\t\t\treturn NF_DROP;" in wrapper
 assert "dpi_rate_shadow_observe" not in main[:main.index("static unsigned int dpi_forward_hook(")]
 mock=r"""
 #include "dpi_rate_lab.h"

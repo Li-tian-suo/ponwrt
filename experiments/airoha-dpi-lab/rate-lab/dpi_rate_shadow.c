@@ -6,6 +6,9 @@
 #include <linux/netdevice.h>
 #include <linux/netfilter.h>
 #include <net/net_namespace.h>
+#ifdef DPI_RATE_VETH_TEST
+#include <net/rtnetlink.h>
+#endif
 #include <net/netfilter/nf_conntrack.h>
 #include "rtl9617c-dpi.h"
 #include "dpi_rate_lab.h"
@@ -17,6 +20,11 @@ static char shadow_wan[IFNAMSIZ];
 static unsigned long long shadow_up_bytes_ps, shadow_down_bytes_ps;
 static unsigned int shadow_burst;
 static bool shadow_enabled;
+#ifdef DPI_RATE_VETH_TEST
+static bool shadow_enforce_veth;
+module_param(shadow_enforce_veth, bool, 0444);
+static atomic64_t real_drops = ATOMIC64_INIT(0);
+#endif
 module_param_string(shadow_app, shadow_app, sizeof(shadow_app), 0444);
 module_param_string(shadow_lan, shadow_lan, sizeof(shadow_lan), 0444);
 module_param_string(shadow_wan, shadow_wan, sizeof(shadow_wan), 0444);
@@ -52,6 +60,12 @@ int dpi_rate_shadow_init(void)
 {
 	u64 now = ktime_get_ns();
 	int ret;
+#ifdef DPI_RATE_VETH_TEST
+	/* Never enable enforcement for arbitrary names or physical interfaces. */
+	if (shadow_enforce_veth && (strcmp(shadow_lan, "dlab24l") ||
+	    strcmp(shadow_wan, "dlab24r")))
+		return -EINVAL;
+#endif
 	if (!shadow_app[0] && !shadow_lan[0] && !shadow_wan[0] &&
 	    !shadow_up_bytes_ps && !shadow_down_bytes_ps && !shadow_burst)
 		return 0;
@@ -75,7 +89,7 @@ int dpi_rate_shadow_init(void)
 	return 0;
 }
 
-void dpi_rate_shadow_observe(struct sk_buff *skb, const struct nf_hook_state *state, u32 gen)
+bool dpi_rate_shadow_observe(struct sk_buff *skb, const struct nf_hook_state *state, u32 gen)
 {
 	enum ip_conntrack_info ctinfo;
 	struct nf_conn *ct;
@@ -86,41 +100,56 @@ void dpi_rate_shadow_observe(struct sk_buff *skb, const struct nf_hook_state *st
 	enum dpi_rate_decision decision;
 
 	if (!shadow_enabled)
-		return;
+		return false;
 	atomic64_inc(&seen);
 	if (!state || state->net != &init_net || !state->in || !state->out ||
 	    (dir = shadow_dir(state->in->name, state->out->name)) < 0) {
 		atomic64_inc(&unknown_dir);
-		return;
+		return false;
 	}
 	ct = nf_ct_get(skb, &ctinfo);
 	if (!ct || ctinfo == IP_CT_UNTRACKED ||
 	    !dpi_ct_identity_get(ct, gen, id, &source)) {
 		atomic64_inc(&unknown_id);
-		return;
+		return false;
 	}
 	if (strcmp(id, shadow_app)) {
 		atomic64_inc(&other_app);
-		return;
+		return false;
 	}
 	if (dpi_rate_charge_l3(skb, &charge)) {
 		atomic64_inc(&bad_charge);
-		return;
+		return false;
 	}
 	decision = dpi_rate_check(id, dir, charge, ktime_get_ns());
 	if (decision == DPI_RATE_UNCONFIGURED)
 		atomic64_inc(&no_bucket);
 	else if (decision == DPI_RATE_INVALID)
 		atomic64_inc(&invalid);
-	/* DPI_RATE_DROP is only a hypothetical token-bucket decision.
-	 * The calling hook returns its original NF_ACCEPT verdict.
+#ifdef DPI_RATE_VETH_TEST
+	/* Enforce solely on the two explicitly named synthetic veths.
+	 * Names alone are not sufficient: confirm actual rtnl link kind.
+	 * Never permit this path in the production/shadow APK.
 	 */
+	if (decision == DPI_RATE_DROP && shadow_enforce_veth &&
+	    state->in->rtnl_link_ops && state->out->rtnl_link_ops &&
+	    !strcmp(state->in->rtnl_link_ops->kind, "veth") &&
+	    !strcmp(state->out->rtnl_link_ops->kind, "veth")) {
+		atomic64_inc(&real_drops);
+		return true;
+	}
+#endif
+	return false;
 }
 
 void dpi_rate_shadow_stats(struct seq_file *m)
 {
 	unsigned int dir;
 	seq_printf(m, "rate_shadow_enabled=%u\n", shadow_enabled);
+#ifdef DPI_RATE_VETH_TEST
+	seq_printf(m, "rate_shadow_veth_enforcement=%u\n", shadow_enforce_veth);
+	seq_printf(m, "rate_shadow_enforced_skbs=%lld\n", atomic64_read(&real_drops));
+#endif
 	if (!shadow_enabled)
 		return;
 	seq_printf(m, "rate_shadow_app=%s\n", shadow_app);

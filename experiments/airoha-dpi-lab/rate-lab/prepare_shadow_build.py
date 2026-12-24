@@ -8,7 +8,9 @@ import shutil
 p=Path(__file__).resolve().parent
 a=argparse.ArgumentParser()
 a.add_argument("dest",type=Path)
-dest=a.parse_args().dest.resolve()
+a.add_argument("--veth-enforce", action="store_true")
+args=a.parse_args()
+dest=args.dest.resolve()
 dest.mkdir(parents=True,exist_ok=False)
 for src in (p.parent/"src").iterdir():
     if src.is_file():
@@ -19,4 +21,6 @@ for src in ("dpi_rate_lab.h","dpi_rate_lab_core.c","dpi_rate_lab_skb.c",
 with (dest/"Makefile").open("a") as f:
     f.write("\nairoha-dpi-y += dpi_rate_lab_core.o dpi_rate_lab_skb.o dpi_rate_shadow.o\n")
     f.write("ccflags-y += -DDPI_RATE_SHADOW\n")
+    if args.veth_enforce:
+        f.write("ccflags-y += -DDPI_RATE_VETH_TEST\n")
 print(dest)

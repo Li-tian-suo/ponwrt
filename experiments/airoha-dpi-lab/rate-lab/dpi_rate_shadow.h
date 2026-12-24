@@ -5,6 +5,6 @@ struct seq_file;
 struct sk_buff;
 struct nf_hook_state;
 int dpi_rate_shadow_init(void);
-void dpi_rate_shadow_observe(struct sk_buff *skb, const struct nf_hook_state *state, u32 gen);
+bool dpi_rate_shadow_observe(struct sk_buff *skb, const struct nf_hook_state *state, u32 gen);
 void dpi_rate_shadow_stats(struct seq_file *m);
 #endif
