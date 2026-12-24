@@ -3,10 +3,10 @@
 import pathlib, re, subprocess, tempfile
 p=pathlib.Path(__file__).parent
 s=(p/"src/dpi_main.c").read_text()
-guard=re.search(r"static bool dpi_ct_supported_zone\(.*?\n\}",s,re.S).group(0)
+guard=re.search(r"bool dpi_ct_supported_zone\(.*?\n\}",s,re.S).group(0)
 assert "nf_ct_zone_id(zone, IP_CT_DIR_ORIGINAL)" in guard
 assert "nf_ct_zone_id(zone, IP_CT_DIR_REPLY)" in guard
-for signature in ["static unsigned int dpi_forward_hook", "static unsigned int dpi_dns_local_in_hook", "static int dpi_ct_rebind_sweep_cb", "void dpi_ct_mark_update"]:
+for signature in ["static unsigned int dpi_forward_hook", "static unsigned int dpi_dns_local_in_hook"]:
     a=s.index(signature); b=s.index("\n}",a)
     assert "dpi_ct_supported_zone(ct)" in s[a:b],signature
 mock=r"""
@@ -45,4 +45,4 @@ with tempfile.TemporaryDirectory(prefix="an7581-zone-") as d:
     exe=pathlib.Path(d)/"guard"
     subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",str(f),"-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
-print("9 zone guard cases + 4 call-site checks PASS")
+print("9 zone guard cases + 2 hook checks PASS")

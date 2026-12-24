@@ -14,11 +14,11 @@
 struct nf_conn;
 
 /*
- * Upper 8 bits of ct->mark are reserved for rtl9617c-qos-v2 classification,
- * leaving lower 24 bits (0x00ffffff) untouched for OpenClash/mwan3/policy routing.
+ * Legacy upper-byte bit encoding stored exclusively in AN7581 private state.
+ * Never reserve or modify any shared conntrack or packet mark.
  */
 #define DPI_MARK_MASK		0xff000000U
-#define DPI_MARK_DONE		0x80000000U	/* Ready for hardware flow offload */
+#define DPI_MARK_DONE		0x80000000U	/* Private classification complete; not an offload permit */
 #define DPI_MARK_BT		0x40000000U	/* BitTorrent / DHT / uTP / Bulk P2P */
 #define DPI_MARK_EXEMPT		0x20000000U	/* Allowlisted from bulk demotion */
 #define DPI_MARK_MANUAL		0x10000000U	/* Pinned manually via cockpit */
@@ -29,7 +29,7 @@ struct nf_conn;
  * Persistent block state encoded strictly inside upper byte [31:24]:
  * DPI_MARK_DONE=0, DPI_MARK_COS_VALID=0, COS_BITS=epoch (1..7).
  * Disjoint from all valid CoS marks (which require DPI_MARK_COS_VALID=1),
- * unclassified marks (COS_BITS=0), and lower 24 bits (OpenClash/mwan3/fw4).
+ * unclassified private state (COS_BITS=0).
  * Cycling epoch 1..7 when any block rule is removed prevents evicted flows
  * from being permanently blackholed after selective unblocking.
  */
@@ -412,6 +412,12 @@ struct dpi_flow_entry *dpi_flow_lookup_locked(const struct dpi_tuple_key *key, u
 struct dpi_flow_entry *dpi_flow_upsert_locked(const struct dpi_tuple_key *key, u32 hash, struct nf_conn *ct);
 void dpi_flow_bind_ct_alt_locked(struct dpi_flow_entry *fe, const struct nf_conn *ct);
 u32 dpi_tuple_hash(const struct dpi_tuple_key *key);
+bool dpi_ct_supported_zone(const struct nf_conn *ct);
+bool dpi_ct_state_admit(struct nf_conn *ct, u32 *bits);
+void dpi_ct_state_sweep(u8 epoch, bool clear_stale, bool clear_done);
+void dpi_ct_state_reap(bool all);
+u32 dpi_ct_state_entries(void);
+u64 dpi_ct_state_dropped_admissions(void);
 void dpi_ct_mark_update(struct nf_conn *ct, u32 set_bits, u32 clear_bits);
 
 /* dpi_parse.c helpers */

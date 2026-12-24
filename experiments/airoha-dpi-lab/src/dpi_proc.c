@@ -179,6 +179,8 @@ static int status_show(struct seq_file *m, void *v)
 	seq_printf(m, "elephant_hits=%lld\n", atomic64_read(&dpi_st.elephant_hits));
 	seq_printf(m, "pps_guard_hits=%lld\n", atomic64_read(&dpi_st.pps_guard_hits));
 	seq_printf(m, "manual_overrides=%lld\n", atomic64_read(&dpi_st.manual_overrides));
+	seq_printf(m, "private_state_entries=%u\n", dpi_ct_state_entries());
+	seq_printf(m, "private_state_admission_failures=%llu\n", (unsigned long long)dpi_ct_state_dropped_admissions());
 	seq_printf(m, "audit_events=%lld\n", atomic64_read(&dpi_st.audit_events));
 	seq_printf(m, "block_supported=1\n");
 	seq_printf(m, "mac_block_supported=1\n");
@@ -789,6 +791,13 @@ static ssize_t reclassify_write(struct file *file, const char __user *ubuf,
 		return -ENOENT;
 
 	ct = nf_ct_tuplehash_to_ctrack(h);
+	{
+		u32 state_bits;
+		if (!dpi_ct_state_admit(ct, &state_bits)) {
+			nf_ct_put(ct);
+			return -ENOSPC;
+		}
+	}
 	was_offloaded = test_bit(IPS_OFFLOAD_BIT, &ct->status);
 
 	/* Sync our flow table metadata first so active policy blocks are never bypassed */
@@ -815,7 +824,7 @@ static ssize_t reclassify_write(struct file *file, const char __user *ubuf,
 		}
 		khash = dpi_tuple_hash(&okey);
 		/*
-		 * Perform flow-table update and lock-free ct->mark update together under
+		 * Perform flow-table update and private DPI state update together under
 		 * dpi_flow_lock so a concurrent ruleset commit cannot race DPI_MARK_DONE.
 		 */
 		{
@@ -832,16 +841,18 @@ static ssize_t reclassify_write(struct file *file, const char __user *ubuf,
 			{
 				u32 cur_mark = 0;
 				bool ct_blocked = false;
-#ifdef CONFIG_NF_CONNTRACK_MARK
-				cur_mark = READ_ONCE(ct->mark);
+				/* State is already admitted and CT reference held. */
+				if (!dpi_ct_state_admit(ct, &cur_mark))
+					oom_err = true;
 				ct_blocked = rs_has_blocks &&
 					     dpi_ct_is_blocked_mark(cur_mark) &&
 					     (dpi_ct_blocked_epoch(cur_mark) == READ_ONCE(dpi_block_epoch));
-#endif
 				fe = dpi_flow_lookup_locked(&okey, khash, ct);
 				is_blocked = (fe && (fe->flags & DPI_FFLAG_ANY_BLOCKED)) || ct_blocked;
 
-			if (!is_clear && is_blocked) {
+			if (oom_err) {
+				/* CT expired or state unavailable; do not mutate flow. */
+			} else if (!is_clear && is_blocked) {
 				/* Never allow reclassify to overwrite or unblock a blocked flow */
 			} else if (!is_clear) {
 				if (!fe)

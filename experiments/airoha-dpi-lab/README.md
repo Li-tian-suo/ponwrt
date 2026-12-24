@@ -6,3 +6,5 @@ Direct compilation against AN7581 Linux 6.18.60/GCC 14.4/real Module.symvers pas
 Before enabling: validate conntrack marks, IPv4/IPv6 hooks, fw4/PPE first-packet gating and cleanup, both NPU modes and on-device throughput. No POL2 hardware counters or rate limiting claims. Lab package has no enable actions or Realtek-specific LuCI functions.
 
 Flow telemetry v2 appends conntrack ID as field 17. The lab uses default-zone conntrack only and holds exact connection identity; old tuple-only telemetry is deliberately rejected. The PPE/offload path remains unvalidated.
+
+Private-state backend: the legacy bit encoding is internal only and must not be used to program nft ct marks. At most 16384 live admissions, no eviction of a live CT. Admission errors are counted and an active classified enforcement path drops rather than treating unknown state as permitted. Still software lab only; secure flowtable exclusion and actual kernel/traffic/policy transition tests pending.
