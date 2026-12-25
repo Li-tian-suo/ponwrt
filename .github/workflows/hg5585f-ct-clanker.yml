@@ -3,6 +3,14 @@ run-name: HG5585F-CT / ${{ inputs.npu }} / ${{ inputs.build && 'build' || 'prefl
 on:
   workflow_dispatch:
     inputs:
+      xxmesh_controller:
+        description: "XXmesh controller (main router)"
+        type: boolean
+        default: false
+      xxmesh_agent:
+        description: "XXmesh Agent (satellite router)"
+        type: boolean
+        default: false
       npu:
         description: "HG5585F CT NPU"
         type: choice
@@ -25,6 +33,8 @@ jobs:
     timeout-minutes: 350
     env:
       NPU: ${{ inputs.npu }}
+      XXMESH_CONTROLLER: ${{ inputs.xxmesh_controller }}
+      XXMESH_AGENT: ${{ inputs.xxmesh_agent }}
     defaults:
       run:
         shell: bash
@@ -58,6 +68,7 @@ jobs:
           set -euo pipefail
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          bash scripts/xxmesh-ci.sh fetch
           cat > ct.profile <<'EOF'
           CONFIG_TARGET_airoha=y
           CONFIG_TARGET_airoha_an7581=y
@@ -84,7 +95,9 @@ jobs:
               echo "CONFIG_AIROHA_MT7916_${flag}=y" >> .config
             done
           fi
+          bash scripts/xxmesh-ci.sh configure
           make defconfig
+          bash scripts/xxmesh-ci.sh verify
           while read -r line; do grep -Fxq "$line" .config || { echo "Missing $line"; exit 1; }; done < ct.profile
           test "$(grep -Ec '^CONFIG_TARGET_(DEVICE_)?airoha_.*_DEVICE_.*=y$' .config)" = 1
           case "$NPU" in
@@ -118,6 +131,8 @@ jobs:
           make -j4 V=s
           shopt -s nullglob
           target=bin/targets/airoha/an7581
+          mesh_manifests=("$target"/*.manifest)
+          bash scripts/xxmesh-ci.sh manifest "${mesh_manifests[@]}"
           sys=("$target"/*-fiberhome_hg5585f-ct-squashfs-sysupgrade.itb)
           rec=("$target"/*-fiberhome_hg5585f-ct-initramfs-recovery.itb)
           [[ ${#sys[@]} == 1 && ${#rec[@]} == 1 ]]
@@ -142,6 +157,7 @@ jobs:
             cp "$fit" delivery/
           done
           cp .config delivery/config.buildinfo
+          cp xxmesh-revisions.txt delivery/
           git rev-parse HEAD > delivery/source.commit
           ./scripts/feeds list -s > delivery/feeds.txt
           (cd delivery && sha256sum * > sha256sums)

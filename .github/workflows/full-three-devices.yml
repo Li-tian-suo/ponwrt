@@ -4,6 +4,14 @@ run-name: Full HG5585F CT-CU and ZN515 / ${{ inputs.npu }}
 on:
   workflow_dispatch:
     inputs:
+      xxmesh_controller:
+        description: "XXmesh controller (main router)"
+        type: boolean
+        default: false
+      xxmesh_agent:
+        description: "XXmesh Agent (satellite router)"
+        type: boolean
+        default: false
       npu:
         description: "NPU for HG5585F CT, CU and ZN515 (ClankerNPU experimental on ZN515)"
         type: choice
@@ -54,6 +62,8 @@ jobs:
     name: Full three devices / ${{ inputs.npu }}
     env:
       NPU: ${{ inputs.npu }}
+      XXMESH_CONTROLLER: ${{ inputs.xxmesh_controller }}
+      XXMESH_AGENT: ${{ inputs.xxmesh_agent }}
       DEVICES: fiberhome_hg5585f-ct fiberhome_hg5585f-cu znxt_zn515xg-d
       CCACHE_COMPILERCHECK: content
       CCACHE_MAXSIZE: 3G
@@ -244,6 +254,9 @@ jobs:
           EOF
           chmod 0755 files/etc/init.d/homebox
 
+      - name: Fetch optional XXmesh packages
+        run: bash scripts/xxmesh-ci.sh fetch
+
       - name: Configure three-device full build
         run: |
           set -euo pipefail
@@ -316,7 +329,11 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           Path('required-packages.txt').write_text('\n'.join(required)+'\n')
           PY
+          bash scripts/xxmesh-ci.sh configure
+          bash scripts/xxmesh-ci.sh packages >> required-packages.txt
+          cat xxmesh-revisions.txt >> source-revisions.txt
           make defconfig
+          bash scripts/xxmesh-ci.sh verify
           cp .config resolved-build.config
           if grep -E '^CONFIG_PACKAGE_(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^=]+|luci-app-nlbwmon|nlbwmon|luci-i18n-nlbwmon-[^=]+)=[ym]$' .config; then
             echo '::error::Unexpected excluded service package selected'; exit 1
@@ -496,6 +513,7 @@ jobs:
               manifests=("$dest/ponwrt-airoha-an7581.manifest")
             fi
             for manifest in "${manifests[@]}"; do
+              bash scripts/xxmesh-ci.sh manifest "$manifest"
               if grep -Eq '^(luci-app-p910nd|p910nd|printer-support|luci-i18n-p910nd-[^[:space:]]+|luci-app-nlbwmon|nlbwmon|luci-i18n-nlbwmon-[^[:space:]]+)[[:space:]]' "$manifest"; then
                 echo "::error::Unexpected excluded service in $manifest"; exit 1
               fi
